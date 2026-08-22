@@ -21,6 +21,7 @@ serde_json = "1"
 sha2 = "0.10"
 libc = "0.2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "net", "signal", "io-util", "process"] }
+vnc-rs = "0.5.3"
 
 [dev-dependencies]
 http-body-util = "0.1.5"

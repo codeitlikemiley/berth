@@ -21,9 +21,12 @@ mod id;
 #[allow(dead_code)]
 mod lume;
 mod session;
+// Mapping half only so far; the connection lands with the macOS Guest variant.
 #[cfg(test)]
 mod test_env;
 mod tunnel;
+#[allow(dead_code)]
+mod vnc;
 
 pub use action::{ACTION_BIN, FRAME_HEIGHT, FRAME_WIDTH};
 pub use berthos_protocol::{DEFAULT_ALLOWLIST, parse_allowlist};
