@@ -78,20 +78,46 @@ Proven two ways rather than assumed:
 
 ### Open: HiDPI
 
-The framebuffer is 1920x1440 while the VM's logical display is 1024x768 -- a
-1.875x factor. Berth renders frames at 1280x800 (`FRAME_WIDTH`/`FRAME_HEIGHT`),
+The framebuffer is 1920x1440 -- confirmed over the wire by
+`the_framebuffer_arrives_and_reports_its_size`, not just from a screenshot --
+while the VM's logical display is 1024x768, a 1.875x factor. Berth renders frames at 1280x800 (`FRAME_WIDTH`/`FRAME_HEIGHT`),
 so a session VM has to be told its display size, and whatever remains between
 "frame the agent sees" and "coordinate the digitizer wants" has to be mapped
 explicitly. Linux/Xvfb is 1:1 and needed none of this.
 
 `lume set <name> --display 1280x800` is the lever. Not yet verified end to end.
 
-### Open: modifier combos
+### Settled: modifier combos work
 
-`vncdotool ... key cmd-space` dropped the VNC connection ("Connection lost in a
-non-clean fashion") while plain `key a` and pointer events were clean. Whether
-that is vncdotool's key encoding or lume's server is not yet established, and it
-matters: `cmd`-combinations are most of what an agent does on macOS.
+`vncdotool ... key cmd-space` dropped the connection, which looked like a
+protocol limit. It was not: `vnc-rs` sends the same combination (Super_L down,
+space down, space up, Super_L up) and the session survives, still serving
+framebuffer updates afterwards. That was vncdotool, not lume or Apple.
+
+Covered by `a_command_combination_does_not_drop_the_connection` in
+`crates/berthos-node/tests/e2e_vnc.rs`, which sends the chord and then pulls a
+frame through the same connection -- surviving the writes is not enough, since
+vncdotool's failure appeared only as the server closing afterwards.
+
+### A client must offer the pseudo-encodings
+
+Offering `Raw` alone is not enough. lume's server logs
+
+```
+FIXME IF: "It is unclear if we can support clients that don't support this
+pseudo encoding." line 233
+```
+
+and then **the VM goes down with the connection**. Two test connections took
+the guest out twice before this was found, which is worth knowing because the
+symptom is a stopped VM rather than a client error -- it reads as an unrelated
+crash.
+
+`DesktopSizePseudo` and `LastRectPseudo` alongside `Raw` fix it. vncdotool
+offered those all along, which is why it never hit this.
+
+Related: run VNC tests with `--test-threads=1`. Two concurrent connections to
+the same guest is what preceded both crashes.
 
 ## Consequence for the driver seam
 
