@@ -1,0 +1,33 @@
+[
+  {
+    "os" : "macOS",
+    "display" : "1024x768",
+    "sshAvailable" : null,
+    "networkMode" : "nat",
+    "ipAddress" : null,
+    "diskSize" : { "total" : 42949672960, "allocated" : 22259171328 },
+    "provisioningOperation" : null,
+    "name" : "berth-macos-base",
+    "memorySize" : 4294967296,
+    "status" : "stopped",
+    "vncUrl" : null,
+    "cpuCount" : 4,
+    "locationName" : "home",
+    "sharedDirectories" : null,
+    "downloadProgress" : null
+  },
+  {
+    "os" : "macOS",
+    "display" : "1280x800",
+    "sshAvailable" : true,
+    "networkMode" : "nat",
+    "ipAddress" : "192.168.64.7",
+    "diskSize" : { "total" : 42949672960, "allocated" : 22259171328 },
+    "name" : "berth-s_01HRUNNING",
+    "memorySize" : 4294967296,
+    "status" : "running",
+    "vncUrl" : "vnc://:pass@127.0.0.1:59001",
+    "cpuCount" : 4,
+    "locationName" : "home"
+  }
+]

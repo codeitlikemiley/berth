@@ -14,6 +14,12 @@ mod error;
 mod guest;
 mod http;
 mod id;
+// Not wired into `Guest` yet: the macOS path needs a driver inside the VM,
+// and that needs a base image to install it into. The CLI adapter and its
+// naming/argv rules are worth landing first because they are testable without
+// one. Wired in the stage that adds the driver.
+#[allow(dead_code)]
+mod lume;
 mod session;
 #[cfg(test)]
 mod test_env;
