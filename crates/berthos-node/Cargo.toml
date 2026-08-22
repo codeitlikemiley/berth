@@ -22,6 +22,7 @@ sha2 = "0.10"
 libc = "0.2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "net", "signal", "io-util", "process"] }
 vnc-rs = "0.5.3"
+png = "0.18.1"
 
 [dev-dependencies]
 http-body-util = "0.1.5"

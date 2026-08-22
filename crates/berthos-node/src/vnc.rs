@@ -29,7 +29,7 @@ use berthos_protocol::{Action, Button};
 /// device, and it is worth knowing that omitting it looks exactly like "VNC
 /// input does not work at all" -- the events still arrive (the guest's
 /// HIDIdleTime resets), they just land somewhere useless.
-pub const POINTER_SETTLE: Duration = Duration::from_millis(120);
+pub const POINTER_SETTLE: Duration = Duration::from_millis(800);
 
 /// RFB button-mask bits. Bit 0 is the left button, and so on.
 const MASK_NONE: u8 = 0;
@@ -140,11 +140,19 @@ fn type_char(c: char, steps: &mut Vec<Step>) {
     });
 }
 
+/// How long a button stays down within a click.
+///
+/// Press and release in the same instant reaches the guest -- its HIDIdleTime
+/// resets -- but does not register as a click, so nothing opens and the failure
+/// is invisible. The button has to be held for a perceptible moment.
+pub const BUTTON_HOLD: Duration = Duration::from_millis(90);
+
 /// Press a button at a position, having first let the pointer settle there.
 fn press_release(x: u16, y: u16, mask: u8, steps: &mut Vec<Step>) {
     steps.push(Step::Move { x, y });
     steps.push(Step::Pause(POINTER_SETTLE));
     steps.push(Step::Buttons { x, y, mask });
+    steps.push(Step::Pause(BUTTON_HOLD));
     steps.push(Step::Buttons {
         x,
         y,
@@ -184,6 +192,7 @@ pub fn steps_for(action: &Action) -> Result<Vec<Step>, String> {
             steps.push(Step::Pause(POINTER_SETTLE));
             for _ in 0..2 {
                 steps.push(Step::Buttons { x, y, mask });
+                steps.push(Step::Pause(BUTTON_HOLD));
                 steps.push(Step::Buttons {
                     x,
                     y,
@@ -485,5 +494,282 @@ mod tests {
     fn shell_stays_refused_on_this_transport_too() {
         let err = steps_for(&Action::Shell { cmd: "id".into() }).unwrap_err();
         assert!(err.contains("shell is not exposed"), "{err}");
+    }
+}
+
+/// How the guest's framebuffer relates to the frame the agent is shown.
+///
+/// macOS renders at a backing scale it chooses per resolution: a 1024x768
+/// display came back as a 1920x1440 framebuffer (1.875x) and a 1280x800 one as
+/// 2048x1280 (1.6x). Both measured over the wire. So the factor cannot be
+/// hardcoded -- it has to be derived from the `SetResolution` the server sends.
+///
+/// Berth shows every agent a [`FRAME_WIDTH`]x[`FRAME_HEIGHT`] frame regardless,
+/// the same as a Linux guest, so a coordinate the agent picked off a frame has
+/// to be scaled up before it reaches the digitizer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Backing {
+    pub fb_width: u16,
+    pub fb_height: u16,
+}
+
+impl Backing {
+    pub fn new(fb_width: u16, fb_height: u16) -> Self {
+        Self {
+            fb_width,
+            fb_height,
+        }
+    }
+
+    /// Scale a frame coordinate up to a framebuffer coordinate.
+    ///
+    /// Rounded rather than truncated: at 1.6x, truncating puts a click up to a
+    /// whole frame-pixel short, which near a control's edge is a miss.
+    pub fn to_framebuffer(&self, x: u16, y: u16) -> (u16, u16) {
+        let sx = f64::from(self.fb_width) / f64::from(crate::action::FRAME_WIDTH as u16);
+        let sy = f64::from(self.fb_height) / f64::from(crate::action::FRAME_HEIGHT as u16);
+        (
+            (f64::from(x) * sx)
+                .round()
+                .min(f64::from(self.fb_width - 1)) as u16,
+            (f64::from(y) * sy)
+                .round()
+                .min(f64::from(self.fb_height - 1)) as u16,
+        )
+    }
+
+    /// True when both axes scale by the same factor.
+    ///
+    /// If they ever diverge the frame would be distorted and every coordinate
+    /// subtly wrong, so this is worth asserting rather than assuming. Both
+    /// resolutions measured so far are uniform.
+    pub fn is_uniform(&self) -> bool {
+        let sx = f64::from(self.fb_width) / f64::from(crate::action::FRAME_WIDTH as u16);
+        let sy = f64::from(self.fb_height) / f64::from(crate::action::FRAME_HEIGHT as u16);
+        (sx - sy).abs() < 0.01
+    }
+}
+
+#[cfg(test)]
+mod backing_tests {
+    use super::*;
+    use crate::action::{FRAME_HEIGHT, FRAME_WIDTH};
+
+    #[test]
+    fn the_measured_resolutions_scale_uniformly() {
+        // Both taken off the wire from a real guest.
+        assert!(Backing::new(2048, 1280).is_uniform(), "1280x800 display");
+        // 1920x1440 is 4:3 against a 16:10 frame, so it is NOT uniform -- which
+        // is exactly why the session VM is told to use 1280x800.
+        assert!(!Backing::new(1920, 1440).is_uniform(), "1024x768 display");
+    }
+
+    #[test]
+    fn frame_origin_and_extent_map_onto_the_framebuffer() {
+        let b = Backing::new(2048, 1280);
+        assert_eq!(b.to_framebuffer(0, 0), (0, 0));
+        // The far corner must stay inside the buffer, never one past it.
+        let (x, y) = b.to_framebuffer(FRAME_WIDTH as u16 - 1, FRAME_HEIGHT as u16 - 1);
+        assert!(x < 2048 && y < 1280, "({x},{y}) escaped the framebuffer");
+    }
+
+    #[test]
+    fn a_centre_click_lands_at_the_centre() {
+        let b = Backing::new(2048, 1280);
+        let (x, y) = b.to_framebuffer(FRAME_WIDTH as u16 / 2, FRAME_HEIGHT as u16 / 2);
+        assert_eq!((x, y), (1024, 640));
+    }
+
+    #[test]
+    fn scaling_rounds_rather_than_truncating() {
+        // At 1.6x, truncation loses up to a whole frame pixel, which near the
+        // edge of a control is a miss rather than a rounding detail.
+        let b = Backing::new(2048, 1280);
+        assert_eq!(b.to_framebuffer(1, 0).0, 2); // 1.6 -> 2, not 1
+        assert_eq!(b.to_framebuffer(3, 0).0, 5); // 4.8 -> 5, not 4
+    }
+}
+
+/// Accumulates the rects a VNC server sends into one image.
+///
+/// RFB delivers a frame as a series of rectangles, not a single buffer, and an
+/// incremental refresh only sends what changed -- so the client has to keep the
+/// whole surface and paint updates into it. Dropping that state and asking for
+/// a full refresh every time would work but costs a full 2048x1280 transfer per
+/// screenshot.
+pub struct Framebuffer {
+    width: u16,
+    height: u16,
+    /// RGBA, row-major.
+    pixels: Vec<u8>,
+}
+
+impl Framebuffer {
+    pub fn new(width: u16, height: u16) -> Self {
+        Self {
+            width,
+            height,
+            pixels: vec![0; usize::from(width) * usize::from(height) * 4],
+        }
+    }
+
+    pub fn size(&self) -> (u16, u16) {
+        (self.width, self.height)
+    }
+
+    /// RGBA pixels, row-major. Exposed so a caller can compare regions between
+    /// frames -- lume's server answers every request with the whole screen, so
+    /// "which rectangle changed" tells you nothing about what the guest did.
+    pub fn pixels(&self) -> &[u8] {
+        &self.pixels
+    }
+
+    /// Paint one rect. `data` is BGRA, which is what `PixelFormat::bgra` asks
+    /// the server for.
+    ///
+    /// A rect that does not fit is rejected rather than clamped: it means the
+    /// resolution changed under us, and painting it anywhere would smear the
+    /// wrong pixels into the frame the agent then reasons about.
+    pub fn paint(&mut self, x: u16, y: u16, w: u16, h: u16, data: &[u8]) -> Result<(), String> {
+        if usize::from(w) * usize::from(h) * 4 > data.len() {
+            return Err(format!(
+                "vnc: rect {w}x{h} larger than its {} bytes",
+                data.len()
+            ));
+        }
+        if x.saturating_add(w) > self.width || y.saturating_add(h) > self.height {
+            return Err(format!(
+                "vnc: rect {w}x{h} at ({x},{y}) does not fit {}x{}",
+                self.width, self.height
+            ));
+        }
+        for row in 0..usize::from(h) {
+            let src = row * usize::from(w) * 4;
+            let dst = ((usize::from(y) + row) * usize::from(self.width) + usize::from(x)) * 4;
+            for col in 0..usize::from(w) {
+                let (s, d) = (src + col * 4, dst + col * 4);
+                // BGRA on the wire, RGBA in the buffer.
+                self.pixels[d] = data[s + 2];
+                self.pixels[d + 1] = data[s + 1];
+                self.pixels[d + 2] = data[s];
+                self.pixels[d + 3] = 0xFF;
+            }
+        }
+        Ok(())
+    }
+
+    /// Encode as a PNG at berth's frame size, box-averaging on the way down.
+    ///
+    /// The agent is shown the same frame size on every OS, so the guest's
+    /// backing scale stays an implementation detail of this module rather than
+    /// something every adapter has to know about.
+    pub fn to_png(&self) -> Result<Vec<u8>, String> {
+        let (tw, th) = (
+            crate::action::FRAME_WIDTH as u16,
+            crate::action::FRAME_HEIGHT as u16,
+        );
+        let scaled = self.downscale(tw, th);
+        let mut out = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut out, u32::from(tw), u32::from(th));
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            let mut writer = enc.write_header().map_err(|e| format!("png header: {e}"))?;
+            writer
+                .write_image_data(&scaled)
+                .map_err(|e| format!("png data: {e}"))?;
+        }
+        Ok(out)
+    }
+
+    /// Box-average down to `tw`x`th`.
+    ///
+    /// Averaging rather than nearest-neighbour: at 1.6x, nearest drops 3 of
+    /// every 8 source pixels, and thin UI -- one-pixel borders, text stems --
+    /// vanishes from the frame the agent is reading.
+    fn downscale(&self, tw: u16, th: u16) -> Vec<u8> {
+        let mut out = vec![0u8; usize::from(tw) * usize::from(th) * 4];
+        let sx = f64::from(self.width) / f64::from(tw);
+        let sy = f64::from(self.height) / f64::from(th);
+        for ty in 0..usize::from(th) {
+            for tx in 0..usize::from(tw) {
+                let x0 = (tx as f64 * sx) as usize;
+                let y0 = (ty as f64 * sy) as usize;
+                let x1 = (((tx + 1) as f64 * sx) as usize)
+                    .min(usize::from(self.width))
+                    .max(x0 + 1);
+                let y1 = (((ty + 1) as f64 * sy) as usize)
+                    .min(usize::from(self.height))
+                    .max(y0 + 1);
+                let (mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        let i = (y * usize::from(self.width) + x) * 4;
+                        if i + 2 < self.pixels.len() {
+                            r += u32::from(self.pixels[i]);
+                            g += u32::from(self.pixels[i + 1]);
+                            b += u32::from(self.pixels[i + 2]);
+                            n += 1;
+                        }
+                    }
+                }
+                let n = n.max(1);
+                let d = (ty * usize::from(tw) + tx) * 4;
+                out[d] = (r / n) as u8;
+                out[d + 1] = (g / n) as u8;
+                out[d + 2] = (b / n) as u8;
+                out[d + 3] = 0xFF;
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod framebuffer_tests {
+    use super::*;
+    use crate::action::{FRAME_HEIGHT, FRAME_WIDTH, PNG_MAGIC};
+
+    #[test]
+    fn a_painted_rect_lands_where_it_was_addressed() {
+        let mut fb = Framebuffer::new(4, 4);
+        // One red pixel (BGRA on the wire) at (2,1).
+        fb.paint(2, 1, 1, 1, &[0x00, 0x00, 0xFF, 0xFF]).unwrap();
+        let i = (4 + 2) * 4;
+        assert_eq!(&fb.pixels[i..i + 4], &[0xFF, 0x00, 0x00, 0xFF]);
+        // and nothing else moved
+        assert_eq!(&fb.pixels[0..4], &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn a_rect_that_does_not_fit_is_refused_not_clamped() {
+        // Means the resolution changed underneath; painting it anywhere smears
+        // wrong pixels into the frame the agent then reasons about.
+        let mut fb = Framebuffer::new(4, 4);
+        assert!(fb.paint(3, 3, 4, 4, &[0; 64]).is_err());
+        assert!(fb.paint(0, 0, 4, 4, &[0, 0, 0, 0]).is_err(), "short data");
+    }
+
+    #[test]
+    fn a_frame_encodes_as_a_png_at_berths_frame_size() {
+        let fb = Framebuffer::new(2048, 1280);
+        let png = fb.to_png().expect("encode");
+        assert!(png.starts_with(PNG_MAGIC), "not a PNG");
+        let dims = crate::action::png_dimensions(&png).expect("dimensions");
+        assert_eq!(dims, (FRAME_WIDTH, FRAME_HEIGHT));
+    }
+
+    #[test]
+    fn downscaling_averages_rather_than_dropping_pixels() {
+        // A 2x2 block of one white pixel and three black must come back grey,
+        // not white or black: nearest-neighbour would pick one and lose the
+        // thin UI that berth's agents read.
+        let mut fb = Framebuffer::new(2, 2);
+        fb.paint(0, 0, 1, 1, &[0xFF, 0xFF, 0xFF, 0xFF]).unwrap();
+        let out = fb.downscale(1, 1);
+        assert_eq!(
+            out[0], 63,
+            "expected the average of one white and three black"
+        );
     }
 }

@@ -25,8 +25,7 @@ mod session;
 #[cfg(test)]
 mod test_env;
 mod tunnel;
-#[allow(dead_code)]
-mod vnc;
+pub mod vnc;
 
 pub use action::{ACTION_BIN, FRAME_HEIGHT, FRAME_WIDTH};
 pub use berthos_protocol::{DEFAULT_ALLOWLIST, parse_allowlist};

@@ -119,6 +119,37 @@ offered those all along, which is why it never hit this.
 Related: run VNC tests with `--test-threads=1`. Two concurrent connections to
 the same guest is what preceded both crashes.
 
+## Open: vnc-rs pointer clicks do not register
+
+**This blocks the macOS driver.** `vncdotool` opens the Apple menu with a click
+at framebuffer (53, 22); `vnc-rs` sends what should be the same three pointer
+events at the same coordinates and nothing happens.
+
+What is ruled out, each by test rather than reasoning:
+
+| Hypothesis | Result |
+| --- | --- |
+| Events never arrive | Ruled out -- the guest's `HIDIdleTime` goes 36s to 3s |
+| Wrong coordinates | Ruled out -- vncdotool opens the menu at exactly (53, 22) |
+| My `steps_for` mapping | Ruled out -- a raw three-event sequence in the test fails identically |
+| Settle delay too short | Ruled out -- tried 120ms, 400ms, 800ms; vncdotool needs only 1s total |
+| No hold between press and release | Ruled out -- added `BUTTON_HOLD`, no change |
+| Input queued and never flushed | Ruled out -- pumping `poll_event` through every pause changes nothing |
+| Shared connection treated as view-only | Ruled out -- `allow_shared(false)` is no better |
+| Capture is stale rather than click failing | Ruled out -- an independent `screencapture` over SSH also shows no menu |
+
+So the difference is between the two clients on the wire, not in berth's code.
+The obvious remaining suspect is the encoding list: vncdotool also offers
+`PSEUDO_QEMU_EXTENDED_KEY_EVENT` (-258), which `vnc-rs` does not implement at
+all, and lume may switch its whole input path on it.
+
+The next step is a byte-level comparison -- proxy both clients through a
+logging TCP listener and diff what each sends up to the first click. That is
+bounded work and would settle it; guessing further is not worth the tokens.
+
+Note the pointer path is the only thing affected. Framebuffer, resolution,
+authentication, and key events all work through `vnc-rs` today.
+
 ## Consequence for the driver seam
 
 `action_argv` emits argv beginning with `/usr/local/bin/driver`, which the Linux
