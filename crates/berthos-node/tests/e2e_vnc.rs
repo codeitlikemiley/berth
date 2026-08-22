@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use tokio::net::TcpStream;
 use vnc::client::VncClient;
-use vnc::{PixelFormat, VncConnector, VncEncoding, VncEvent, X11Event};
+use vnc::{VncConnector, VncEncoding, VncEvent, X11Event};
 
 /// `vnc://:password@host:port` -> (host:port, password).
 fn endpoint() -> Option<(String, String)> {
@@ -42,7 +42,6 @@ async fn connect() -> VncClient {
         .add_encoding(VncEncoding::DesktopSizePseudo)
         .add_encoding(VncEncoding::LastRectPseudo)
         .allow_shared(true)
-        .set_pixel_format(PixelFormat::bgra())
         .build()
         .expect("build")
         .try_start()
@@ -131,7 +130,14 @@ impl Session {
     /// repaint can be the whole screen, so a size comparison gets the sign
     /// backwards.
     async fn refresh(&mut self) -> Option<(u16, u16, u16, u16)> {
-        self.vnc.input(X11Event::Refresh).await.expect("refresh");
+        // FullRefresh, not Refresh. An incremental request can legitimately
+        // return nothing, leaving the surface stale -- which reads exactly like
+        // "the guest did not react" and sent an earlier version of this
+        // investigation chasing the input path instead of the measurement.
+        self.vnc
+            .input(X11Event::FullRefresh)
+            .await
+            .expect("refresh");
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         let mut bbox: Option<(u16, u16, u16, u16)> = None;
         let mut painted = 0u32;
@@ -273,40 +279,30 @@ async fn a_command_combination_does_not_drop_the_connection() {
     let _ = s.vnc.close().await;
 }
 
-/// Average colour of a framebuffer region, for comparing one frame to the next.
-fn region_avg(px: &[u8], fb_w: u16, x: u16, y: u16, w: u16, h: u16) -> (u32, u32, u32) {
-    let (mut r, mut g, mut b, mut n) = (0u64, 0u64, 0u64, 0u64);
-    for yy in y..y + h {
-        for xx in x..x + w {
-            let i = (usize::from(yy) * usize::from(fb_w) + usize::from(xx)) * 4;
-            if i + 2 < px.len() {
-                r += u64::from(px[i]);
-                g += u64::from(px[i + 1]);
-                b += u64::from(px[i + 2]);
-                n += 1;
-            }
-        }
-    }
-    let n = n.max(1);
-    ((r / n) as u32, (g / n) as u32, (b / n) as u32)
-}
-
-fn diff(a: (u32, u32, u32), b: (u32, u32, u32)) -> u32 {
-    a.0.abs_diff(b.0) + a.1.abs_diff(b.1) + a.2.abs_diff(b.2)
+/// Ask the guest a question over SSH, independently of VNC.
+fn guest(cmd: &str) -> String {
+    let out = std::process::Command::new("lume")
+        .args(["ssh", "berth-macos-base", "--timeout", "40", "--", cmd])
+        .env("LUME_TELEMETRY_ENABLED", "false")
+        .output()
+        .expect("lume ssh");
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
 /// The whole macOS input path, end to end, in the coordinate system an agent
 /// actually uses.
 ///
 /// An agent never sees the guest's framebuffer -- it sees a 1280x800 frame, the
-/// same as on Linux. This drives a click in *frame* coordinates, scales it
-/// through `Backing`, and proves the guest reacted **where it was aimed**.
+/// same as on Linux. This clicks a Dock icon in *frame* coordinates, scales it
+/// through `Backing`, and asks the guest whether the app launched.
 ///
-/// Aiming is the whole point, so the test compares pixels in two regions: the
-/// one the Apple menu drops into, and a far corner it cannot reach. Weaker
-/// assertions do not work here -- lume answers every refresh with the entire
-/// screen, so both "something changed" and "this rectangle changed" pass no
-/// matter where the click landed.
+/// The target and the check are both deliberate. An earlier version clicked the
+/// Apple menu and compared framebuffer regions, and was wrong in both halves: a
+/// menu renders transiently and does not survive a capture or a disconnect, and
+/// the framebuffer comparison could not tell "the click missed" from "the
+/// surface is stale". That test reported the input path as broken for hours
+/// while it worked. A launched process is persistent state, and `pgrep` over
+/// SSH is a channel with no VNC in it at all.
 #[tokio::test]
 #[ignore = "needs a running macOS guest; set BERTH_VNC"]
 async fn a_frame_coordinate_click_reaches_the_right_place_on_the_guest() {
@@ -317,108 +313,48 @@ async fn a_frame_coordinate_click_reaches_the_right_place_on_the_guest() {
     use berthos_node::vnc::steps_for;
     use berthos_protocol::{Action, Button};
 
-    let mut s = Session::open().await;
-    let (w, h) = s.size();
+    // Start from a known state so a leftover process cannot pass the test.
+    guest("killall Terminal >/dev/null 2>&1; true");
+    assert_eq!(
+        guest("pgrep -x Terminal | wc -l | tr -d ' '"),
+        "0",
+        "Terminal was already running; the guest is not in a known state"
+    );
+
+    let s = Session::open().await;
     assert!(
         s.backing.is_uniform(),
-        "guest framebuffer {w}x{h} does not scale uniformly onto berth's frame; \
+        "framebuffer does not scale uniformly onto berth's frame; \
          the VM needs `lume set --display 1280x800`"
     );
-    // Let the desktop settle so wallpaper/menu-bar startup is not mistaken for
-    // a reaction to the click.
-    for _ in 0..3 {
-        s.refresh().await;
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
 
-    // Where an Apple menu would land, and a corner it never reaches.
-    let (menu_x, menu_y, menu_w, menu_h) = (0u16, 40u16, 380u16, 600u16);
-    let (ctl_x, ctl_y) = (w - 420, h - 320);
-    let before_menu = region_avg(s.fb.pixels(), w, menu_x, menu_y, menu_w, menu_h);
-    let before_ctl = region_avg(s.fb.pixels(), w, ctl_x, ctl_y, 400, 300);
-
-    // The Apple logo sits at ~(33,14) in a 1280x800 frame. An earlier version
-    // of this test aimed at (16,12) -- empty menu bar to its left -- and every
-    // weaker assertion passed anyway.
-    let (tx, ty) = s.backing.to_framebuffer(33, 14);
+    // The Terminal icon in the Dock, in frame coordinates.
     s.apply(
         &steps_for(&Action::Click {
             button: Button::Left,
-            xy: [33, 14],
+            xy: [1077, 757],
             mods: vec![],
         })
         .expect("map click"),
     )
     .await;
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    s.refresh().await;
 
-    if let Ok(dir) = std::env::var("BERTH_VNC_DUMP") {
-        let _ = std::fs::write(format!("{dir}/after-click.png"), s.png());
+    // Give the guest a moment to launch, checking as it goes.
+    let mut launched = false;
+    for _ in 0..12 {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        if guest("pgrep -x Terminal | wc -l | tr -d ' '") != "0" {
+            launched = true;
+            break;
+        }
     }
-    let after_menu = region_avg(s.fb.pixels(), w, menu_x, menu_y, menu_w, menu_h);
-    let after_ctl = region_avg(s.fb.pixels(), w, ctl_x, ctl_y, 400, 300);
-    let (dm, dc) = (diff(before_menu, after_menu), diff(before_ctl, after_ctl));
-    eprintln!(
-        "frame (33,14) -> framebuffer ({tx},{ty}); menu region moved {dm}, far corner moved {dc}"
-    );
-
-    assert!(
-        dm > 15,
-        "the region below the Apple logo barely changed ({dm}); a click at frame \
-         (33,14) -> framebuffer ({tx},{ty}) did not open the menu"
-    );
-    assert!(
-        dm > dc * 3,
-        "the whole screen shifted about equally (menu {dm} vs far corner {dc}), \
-         so this is a repaint rather than a menu opening where it was aimed"
-    );
-
-    const ESCAPE: u32 = 0xFF1B;
-    let _ = s.vnc.input(X11Event::KeyEvent((ESCAPE, true).into())).await;
-    let _ = s
-        .vnc
-        .input(X11Event::KeyEvent((ESCAPE, false).into()))
-        .await;
     let _ = s.vnc.close().await;
-}
+    guest("killall Terminal >/dev/null 2>&1; true");
 
-/// Isolates my mapping from the client library: sends the exact sequence
-/// vncdotool uses (move, wait, press, release) with no `steps_for` in between.
-/// If this opens the menu, the mapping is at fault; if it does not, the
-/// difference is between vnc-rs and vncdotool on the wire.
-#[tokio::test]
-#[ignore = "diagnostic; needs a running macOS guest"]
-async fn raw_pointer_sequence_opens_the_apple_menu() {
-    if endpoint().is_none() {
-        return;
-    }
-    let mut s = Session::open().await;
-    let w = s.size().0;
-    for _ in 0..3 {
-        s.refresh().await;
-        tokio::time::sleep(Duration::from_millis(400)).await;
-    }
-    let before = region_avg(s.fb.pixels(), w, 0, 40, 380, 600);
-
-    for (x, y, mask) in [(53u16, 22u16, 0u8), (53, 22, 1), (53, 22, 0)] {
-        s.vnc
-            .input(X11Event::PointerEvent((x, y, mask).into()))
-            .await
-            .expect("pointer");
-        tokio::time::sleep(Duration::from_millis(1000)).await;
-    }
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    s.refresh().await;
-    let after = region_avg(s.fb.pixels(), w, 0, 40, 380, 600);
-    let d = diff(before, after);
-    eprintln!("raw sequence moved the menu region by {d}");
-    if let Ok(dir) = std::env::var("BERTH_VNC_DUMP") {
-        let _ = std::fs::write(format!("{dir}/raw-click.png"), s.png());
-    }
     assert!(
-        d > 15,
-        "raw pointer sequence did not open the menu either ({d})"
+        launched,
+        "clicking frame (1077,757) -> framebuffer {:?} did not launch Terminal; \
+         the click is not landing on the Dock icon",
+        s.backing.to_framebuffer(1077, 757)
     );
-    let _ = s.vnc.close().await;
 }

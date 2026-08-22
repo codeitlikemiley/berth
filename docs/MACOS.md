@@ -1,6 +1,6 @@
 # macOS guests
 
-Status: **design validated, not yet implemented.** Everything below was
+Status: **input and frames both working against a real guest; not yet wired into `Guest`.** Everything below was
 established by running a real macOS 15.2 guest under lume 0.5.3 on an M1 Pro,
 not read from documentation. Where a claim has a test behind it, the test is
 named.
@@ -119,36 +119,43 @@ offered those all along, which is why it never hit this.
 Related: run VNC tests with `--test-threads=1`. Two concurrent connections to
 the same guest is what preceded both crashes.
 
-## Open: vnc-rs pointer clicks do not register
+## Clicks work -- and how a bad test said otherwise for hours
 
-**This blocks the macOS driver.** `vncdotool` opens the Apple menu with a click
-at framebuffer (53, 22); `vnc-rs` sends what should be the same three pointer
-events at the same coordinates and nothing happens.
+The input path works end to end. A click in frame coordinates, scaled through
+`Backing` and sent over `vnc-rs`, lands where it is aimed:
+`a_frame_coordinate_click_reaches_the_right_place_on_the_guest` clicks the
+Dock's Terminal icon at frame (1077, 757) and the guest launches Terminal.
+Mutation-tested -- moving the click to empty desktop turns it red.
 
-What is ruled out, each by test rather than reasoning:
+This section previously said the opposite, with a table of eight eliminated
+hypotheses. It was wrong, and the way it was wrong is worth keeping.
 
-| Hypothesis | Result |
-| --- | --- |
-| Events never arrive | Ruled out -- the guest's `HIDIdleTime` goes 36s to 3s |
-| Wrong coordinates | Ruled out -- vncdotool opens the menu at exactly (53, 22) |
-| My `steps_for` mapping | Ruled out -- a raw three-event sequence in the test fails identically |
-| Settle delay too short | Ruled out -- tried 120ms, 400ms, 800ms; vncdotool needs only 1s total |
-| No hold between press and release | Ruled out -- added `BUTTON_HOLD`, no change |
-| Input queued and never flushed | Ruled out -- pumping `poll_event` through every pause changes nothing |
-| Shared connection treated as view-only | Ruled out -- `allow_shared(false)` is no better |
-| Capture is stale rather than click failing | Ruled out -- an independent `screencapture` over SSH also shows no menu |
+The test clicked the **Apple menu** and looked for the result in the
+**framebuffer**. Both halves were bad:
 
-So the difference is between the two clients on the wire, not in berth's code.
-The obvious remaining suspect is the encoding list: vncdotool also offers
-`PSEUDO_QEMU_EXTENDED_KEY_EVENT` (-258), which `vnc-rs` does not implement at
-all, and lume may switch its whole input path on it.
+- A menu is transient. It does not survive a disconnect, it may not re-render
+  into a capture, and whether it stays open depends on UI state the test does
+  not control.
+- The framebuffer check could not tell "the click missed" from "the surface is
+  stale". An incremental `Refresh` can legitimately return nothing, leaving the
+  previous frame in place -- which reads exactly like a guest that ignored the
+  input.
 
-The next step is a byte-level comparison -- proxy both clients through a
-logging TCP listener and diff what each sends up to the first click. That is
-bounded work and would settle it; guessing further is not worth the tokens.
+Worse, the baseline was rotten. `vncdotool` appeared to open the menu where
+`vnc-rs` could not, which framed the whole investigation as a client-library
+difference and sent it down a byte-level protocol comparison. Proxying both
+clients showed their handshakes, encodings and pointer events were byte for
+byte identical -- and re-running `vncdotool` under the same conditions showed
+it no longer opened the menu either. The comparison had been against a success
+that did not reproduce.
 
-Note the pointer path is the only thing affected. Framebuffer, resolution,
-authentication, and key events all work through `vnc-rs` today.
+What actually settled it was changing the target and the channel: click
+something that leaves **persistent state** (a launched process) and verify it
+through a channel with **no VNC in it** (`pgrep` over SSH).
+
+The lesson generalises past this file: when a test says a subsystem is broken,
+check that the test can tell the difference between "broken" and "I cannot
+observe it", before believing the subsystem is at fault.
 
 ## Consequence for the driver seam
 
