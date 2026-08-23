@@ -324,14 +324,18 @@ Read the MVP plan: [docs/MVP.md](docs/MVP.md).
 Every item was exercised against a running node and a real Docker guest, not
 reasoned about.
 
-The tunnel item was driven from this Mac through the public trycloudflare URL
-rather than from separate hardware, which is the test this README already
-suggests. It exercises the whole path: the node stays bound to loopback, the
-request arrives through Cloudflare's edge carrying `Cf-Ray`, `GET /v1/pairing`
-returns 404 because the origin is not loopback, pairing goes through
-`POST /v1/pair` with no token on the URL, and the session runs over
-`wss://…trycloudflare.com`. The node cannot distinguish that from a client on
-another machine — only the physical separation is untested.
+The tunnel item has since been driven from separate hardware. A GitHub Actions
+runner (Linux x86_64, public IP 64.236.169.103) built the CLI, confirmed no node
+was listening on itself, paired with a node on a Mac over its public
+trycloudflare URL, leased a Linux guest there, and pulled a screenshot back over
+`berth mcp` — a 1280x800 openbox desktop rendered by an Xvfb on the other
+machine. The whole path is exercised: the node stays bound to loopback,
+`GET /v1/pairing` returns 404 through the tunnel because the origin is not
+loopback, pairing goes through `POST /v1/pair` with no token on the URL, and the
+session runs over `wss://….trycloudflare.com`.
+
+Run it yourself with `.github/workflows/two-machine.yml`; it is manual-dispatch
+and reads the node URL and pairing code from repository secrets.
 
 - [x] `berth doctor` green on macOS + Docker Desktop (and Linux+Docker if present)
 - [x] `berth node up` + open `http://127.0.0.1:7432/` + pair this browser
