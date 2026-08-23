@@ -260,8 +260,30 @@ Install `cloudflared` first (`brew install cloudflared` on macOS; on Linux,
   by `POST /v1/leases` before any container is started. `GET /v1/node` reports
   the node's `capacity`; the wizard shows it under the resource fields.
 
-`os=windows`, `os=macos`, and `class=mesh` return a clear error. They are not
-implemented in v0.1.
+`os=windows` and `class=mesh` return a clear error. They are not implemented.
+
+### macOS guests
+
+`os=macos` works on an Apple Silicon node with [lume](https://github.com/trycua/cua)
+installed and a prepared base image:
+
+```sh
+brew tap trycua/lume && brew install lume
+lume pull macos-sequoia-vanilla:latest berth-macos-base
+lume setup berth-macos-base --unattended sequoia
+lume set berth-macos-base --display 1280x800
+```
+
+Each lease clones that image, and the clone is deleted when the lease ends.
+
+Two things to know before relying on it. **Apple caps a host at two concurrent
+macOS guests** -- the kernel refuses a third, per macOS EULA 2.B(iii) -- so a
+Mac node serves at most two leases no matter its specs; scale comes from more
+Macs, not bigger ones. And **the guest is driven over VNC rather than from
+inside it**, because every in-guest input path on macOS blocks on a TCC
+authorization that cannot be answered from a headless session. The agent sees
+the same protocol and the same 1280x800 frames as on Linux; only the transport
+differs. [docs/MACOS.md](docs/MACOS.md) has the evidence for both.
 
 ## Why this exists
 
