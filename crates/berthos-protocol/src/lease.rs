@@ -323,9 +323,12 @@ pub fn validate_mvp(req: &LeaseRequest) -> Result<(), MvpError> {
         object.validate()?;
     }
     match req.os {
-        Os::Linux => {}
+        // macOS is served by a lume VM driven over VNC; see docs/MACOS.md. It
+        // only runs on an Apple Silicon node, and Apple's framework caps a host
+        // at two concurrent guests, so a node that cannot serve it says so at
+        // lease time rather than here.
+        Os::Linux | Os::Macos => {}
         Os::Windows => return Err(MvpError::UnsupportedOs(Os::Windows)),
-        Os::Macos => return Err(MvpError::UnsupportedOs(Os::Macos)),
     }
     match req.class {
         Class::Private => {}
@@ -367,14 +370,8 @@ impl std::fmt::Display for MvpError {
                     "Windows is not supported in v0.1; only os=linux is available (Windows guests are not implemented)"
                 )
             }
-            Self::UnsupportedOs(Os::Macos) => {
-                write!(
-                    f,
-                    "macOS is not supported in v0.1; only os=linux is available (macOS guests are not implemented)"
-                )
-            }
-            Self::UnsupportedOs(Os::Linux) => {
-                write!(f, "unsupported os for v0.1")
+            Self::UnsupportedOs(Os::Linux) | Self::UnsupportedOs(Os::Macos) => {
+                write!(f, "unsupported os")
             }
             Self::UnsupportedClass(Class::Mesh) => write!(
                 f,

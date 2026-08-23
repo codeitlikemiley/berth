@@ -519,17 +519,26 @@ mod tests {
         assert!(msg.contains("not implemented"), "{msg}");
     }
 
+    /// macOS is no longer refused by the client.
+    ///
+    /// Whether a node can actually serve it depends on that node -- Apple
+    /// Silicon, lume installed, and fewer than two guests already running --
+    /// so the request goes to the node and the node answers. Refusing here
+    /// would mean a Mac node could never be asked.
     #[test]
-    fn up_macos_rejected_without_http() {
+    fn up_macos_reaches_the_node() {
         let dir = tempfile::tempdir().unwrap();
         let server = Server::run();
+        server.expect(
+            Expectation::matching(request::method_path("POST", "/v1/leases"))
+                .respond_with(status_code(503).body("no macOS capacity on this node")),
+        );
         let url = format!("http://{}", server.addr());
         seed_pair(dir.path(), &url, "brt_secret");
         let err = run(dir.path(), &["up", "--os", "macos"]).unwrap_err();
+        // The failure is the node's answer, not a client-side refusal.
         let msg = err.to_string();
-        assert!(msg.contains("macOS"), "{msg}");
-        assert!(msg.contains("v0.1"), "{msg}");
-        assert!(msg.contains("not implemented"), "{msg}");
+        assert!(!msg.contains("not implemented"), "{msg}");
     }
 
     #[test]

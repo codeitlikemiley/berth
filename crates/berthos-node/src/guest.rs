@@ -1,6 +1,7 @@
-use berthos_protocol::{ActionBatch, Frame, LeaseRequest};
+use berthos_protocol::{ActionBatch, Frame, LeaseRequest, Os};
 
 use crate::error::Result;
+use crate::mac_session::MacSession;
 use crate::session::{ExecOutput, Session, SessionManager};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -12,6 +13,8 @@ pub(crate) enum GuestMode {
 
 pub(crate) enum Guest {
     Docker(Box<Session>),
+    /// A macOS VM driven over VNC rather than from inside the guest.
+    Lume(Box<MacSession>),
     #[cfg(test)]
     Stub(StubSession),
 }
@@ -34,6 +37,11 @@ impl Guest {
         match mode {
             #[cfg(test)]
             GuestMode::Stub => Ok(Self::Stub(StubSession::start(req)?)),
+            // Dispatch on what was asked for. A node can serve both: Docker
+            // for Linux and lume for macOS, on the same machine.
+            GuestMode::Docker if req.os == Os::Macos => {
+                Ok(Self::Lume(Box::new(MacSession::start(req).await?)))
+            }
             GuestMode::Docker => {
                 let mgr = {
                     let mut slot = docker.lock().await;
@@ -50,6 +58,7 @@ impl Guest {
     pub(crate) fn session_id(&self) -> &str {
         match self {
             Self::Docker(s) => s.session_id(),
+            Self::Lume(s) => s.session_id(),
             #[cfg(test)]
             Self::Stub(s) => &s.session_id,
         }
@@ -58,6 +67,7 @@ impl Guest {
     pub(crate) fn workspace_id(&self) -> &str {
         match self {
             Self::Docker(s) => s.workspace_id(),
+            Self::Lume(s) => s.workspace_id(),
             #[cfg(test)]
             Self::Stub(s) => &s.workspace_id,
         }
@@ -66,6 +76,7 @@ impl Guest {
     pub(crate) fn viewer_port(&self) -> Option<u16> {
         match self {
             Self::Docker(s) => s.viewer_port(),
+            Self::Lume(s) => s.viewer_port(),
             #[cfg(test)]
             Self::Stub(s) => s.viewer_port,
         }
@@ -74,6 +85,9 @@ impl Guest {
     pub(crate) fn container_id(&self) -> Option<&str> {
         match self {
             Self::Docker(s) => Some(s.container_id()),
+            // The node records this to reap a guest later; for macOS the VM
+            // name is the thing that identifies it.
+            Self::Lume(s) => Some(s.vm_name()),
             #[cfg(test)]
             Self::Stub(_) => None,
         }
@@ -82,6 +96,7 @@ impl Guest {
     pub(crate) fn last_frame(&self) -> Option<&Frame> {
         match self {
             Self::Docker(s) => s.last_frame(),
+            Self::Lume(s) => s.last_frame(),
             #[cfg(test)]
             Self::Stub(s) => s.last_frame.as_ref(),
         }
@@ -90,6 +105,7 @@ impl Guest {
     pub(crate) async fn exec(&mut self, batch: ActionBatch) -> Result<ExecOutput> {
         match self {
             Self::Docker(s) => s.exec(batch).await,
+            Self::Lume(s) => s.exec(batch).await,
             #[cfg(test)]
             Self::Stub(s) => s.exec(batch),
         }
@@ -98,6 +114,7 @@ impl Guest {
     pub(crate) async fn stop(&mut self) -> Result<()> {
         match self {
             Self::Docker(s) => s.stop().await,
+            Self::Lume(s) => s.stop().await,
             #[cfg(test)]
             Self::Stub(s) => {
                 s.stopped = true;
