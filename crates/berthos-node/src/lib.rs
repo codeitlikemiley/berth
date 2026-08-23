@@ -20,6 +20,7 @@ mod id;
 // one. Wired in the stage that adds the driver.
 #[allow(dead_code)]
 mod lume;
+mod mac_session;
 mod session;
 // Mapping half only so far; the connection lands with the macOS Guest variant.
 #[cfg(test)]
@@ -35,5 +36,6 @@ pub use docker::{
 };
 pub use error::{Error, Result};
 pub use http::{serve, serve_blocking};
+pub use mac_session::MacSession;
 pub use session::{ExecOutput, Session, SessionManager};
 pub use tunnel::TunnelKind;

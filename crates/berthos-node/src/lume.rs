@@ -46,6 +46,17 @@ fn lume() -> Command {
     cmd
 }
 
+/// `$BERTH_HOME`, or `~/.berth`.
+///
+/// The same directory the node keeps its database and rclone config in, so a
+/// macOS workspace lives beside everything else a node owns.
+pub fn berth_home() -> PathBuf {
+    match std::env::var_os("BERTH_HOME") {
+        Some(home) => PathBuf::from(home),
+        None => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".berth"),
+    }
+}
+
 /// VM name for a session, e.g. `berth-s_01H...`.
 ///
 /// Apple VM names are a filesystem directory under `~/.lume`, so the same
@@ -135,6 +146,10 @@ pub fn ssh_argv(name: &str, command: &[&str]) -> Vec<String> {
         name.into(),
         "--timeout".into(),
         SSH_TIMEOUT_SECS.to_string(),
+        // Without this separator lume parses the command's own flags as its
+        // own and answers with a usage message -- so the command never runs,
+        // and the caller sees a timeout rather than an error.
+        "--".into(),
     ];
     argv.extend(command.iter().map(|c| (*c).to_string()));
     argv
@@ -143,6 +158,15 @@ pub fn ssh_argv(name: &str, command: &[&str]) -> Vec<String> {
 /// `lume get <name> --format json`.
 pub fn get_argv(name: &str) -> Vec<String> {
     vec!["get".into(), name.into(), "--format".into(), "json".into()]
+}
+
+/// `lume stop <name>`.
+///
+/// Required before delete: lume refuses to remove a running VM with
+/// "Stop it first", so a teardown that only deletes leaves the clone -- and its
+/// whole disk -- behind, and counts against Apple's two-guest ceiling forever.
+pub fn stop_argv(name: &str) -> Vec<String> {
+    vec!["stop".into(), name.into()]
 }
 
 /// `lume delete <name> --force`.
@@ -261,6 +285,15 @@ mod tests {
         assert!(joined.contains("--display none"), "{joined}");
         assert!(joined.contains("--detach"), "{joined}");
         assert!(joined.contains("/tmp/ws:rw"), "{joined}");
+    }
+
+    #[test]
+    fn ssh_separates_the_command_from_lume_s_own_flags() {
+        // `pgrep -x Dock` without a separator makes lume read -x as its flag.
+        let argv = ssh_argv("berth-s_1", &["pgrep", "-x", "Dock"]);
+        let sep = argv.iter().position(|a| a == "--").expect("separator");
+        let cmd = argv.iter().position(|a| a == "pgrep").expect("command");
+        assert!(sep < cmd, "{argv:?}");
     }
 
     #[test]

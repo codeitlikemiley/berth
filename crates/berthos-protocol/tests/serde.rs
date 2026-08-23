@@ -291,15 +291,17 @@ fn validate_mvp_table() {
             snippet: Some("Windows"),
             err: Some(MvpError::UnsupportedOs(Os::Windows)),
         },
+        // macOS passes the gate now: a Mac node serves it with a lume VM
+        // driven over VNC. Whether a given node can is answered at lease time.
         Case {
             patch: json!({"os": "macos"}),
             os: Os::Macos,
             class: Class::Private,
             density: Density::Isolated,
             term: Term::OnDemand,
-            ok: false,
-            snippet: Some("macOS"),
-            err: Some(MvpError::UnsupportedOs(Os::Macos)),
+            ok: true,
+            snippet: None,
+            err: None,
         },
         Case {
             patch: json!({"os": "windows", "class": "mesh"}),
@@ -311,6 +313,8 @@ fn validate_mvp_table() {
             snippet: Some("Windows"),
             err: Some(MvpError::UnsupportedOs(Os::Windows)),
         },
+        // Still refused, but now for the class rather than the OS -- the
+        // reason a request is rejected is part of the contract.
         Case {
             patch: json!({"os": "macos", "class": "mesh"}),
             os: Os::Macos,
@@ -318,8 +322,8 @@ fn validate_mvp_table() {
             density: Density::Isolated,
             term: Term::OnDemand,
             ok: false,
-            snippet: Some("macOS"),
-            err: Some(MvpError::UnsupportedOs(Os::Macos)),
+            snippet: Some("class=mesh"),
+            err: Some(MvpError::UnsupportedClass(Class::Mesh)),
         },
         Case {
             patch: json!({"density": "exclusive"}),

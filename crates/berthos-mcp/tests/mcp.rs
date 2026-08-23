@@ -371,7 +371,7 @@ async fn lease_empty_allowlist_sends_deny_all_network() {
 }
 
 #[tokio::test]
-async fn windows_macos_rejected_without_http() {
+async fn windows_rejected_without_http() {
     let (dir, _env) = home();
     let server = Server::run();
     let url = format!("http://{}", server.addr());
@@ -382,9 +382,36 @@ async fn windows_macos_rejected_without_http() {
         .await;
     assert!(win.is_error);
     assert!(text_of(&win).contains("Windows"));
+    // The server has no expectations, so any request would fail the test.
+    assert!(!dir.path().join("session.toml").exists());
+}
+
+/// macOS is a real request now, so the agent's ask reaches the node.
+///
+/// Whether it can be served depends on the node -- Apple Silicon, lume, and
+/// Apple's two-guest ceiling -- and the node answers that. Refusing in the MCP
+/// server would mean a Mac node could never be asked for the one thing it is
+/// uniquely able to provide.
+#[tokio::test]
+async fn macos_reaches_the_node() {
+    let (dir, _env) = home();
+    let server = Server::run();
+    server.expect(
+        Expectation::matching(request::method_path("POST", "/v1/leases"))
+            .respond_with(status_code(503)),
+    );
+    let url = format!("http://{}", server.addr());
+    seed_pair(dir.path(), &url, TOKEN);
+    let mcp = Mcp::new(dir.path());
     let mac = mcp.call_tool("berth_lease", json!({ "os": "macos" })).await;
-    assert!(mac.is_error);
-    assert!(text_of(&mac).contains("macOS"));
+    assert!(mac.is_error, "the node refused, so the tool should too");
+    // The refusal is the node's, not a hardcoded "not implemented".
+    assert!(
+        !text_of(&mac).contains("not implemented"),
+        "{}",
+        text_of(&mac)
+    );
+    // A failed lease must not leave a session behind for the agent to reuse.
     assert!(!dir.path().join("session.toml").exists());
 }
 

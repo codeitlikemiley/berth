@@ -1,6 +1,6 @@
 # macOS guests
 
-Status: **input and frames both working against a real guest; not yet wired into `Guest`.** Everything below was
+Status: **working.** `os=macos` leases start, serve frames, take input, and tear down. Everything below was
 established by running a real macOS 15.2 guest under lume 0.5.3 on an M1 Pro,
 not read from documentation. Where a claim has a test behind it, the test is
 named.
@@ -156,6 +156,38 @@ through a channel with **no VNC in it** (`pgrep` over SSH).
 The lesson generalises past this file: when a test says a subsystem is broken,
 check that the test can tell the difference between "broken" and "I cannot
 observe it", before believing the subsystem is at fault.
+
+## Readiness is the Dock, not the resolution or sshd
+
+A lease must not hand over a guest that is still booting, and the two obvious
+signals both do exactly that:
+
+| Signal | What it actually means |
+| --- | --- |
+| Framebuffer resolution | Switches to the configured size *partway through boot* |
+| sshd answering | SSH is up well before the GUI session is |
+| `pgrep -x Dock` | There is a desktop |
+
+Each of the first two was tried and each produced a screenshot of the Apple
+logo and a progress bar. Frame sizes on this image make the difference
+concrete: blank screen ~6.7KB, boot screen ~21KB, desktop before its wallpaper
+renders ~84KB, warm desktop ~2MB.
+
+Two lume details that cost time, both silent:
+
+- **`lume ssh` needs `--` before the command.** Without it lume parses the
+  command's own flags as its own and answers with a usage message, so the
+  command never runs and the caller sees a timeout rather than an error.
+  `pgrep -x Dock` is the exact shape that trips this.
+- **`lume delete` refuses a running VM** ("Stop it first"), so teardown has to
+  stop then delete. Deleting alone silently leaves the clone running, holding
+  its whole disk *and* one of the two slots Apple allows -- which is how three
+  failed test runs blocked the fourth with "this node already runs 2 macOS
+  guests".
+
+Also: `lume run --shared-dir` requires the host directory to exist and reports
+its absence only in the VM's own log, so the lease otherwise fails four minutes
+later as "never reported a VNC endpoint".
 
 ## Consequence for the driver seam
 

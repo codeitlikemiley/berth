@@ -358,3 +358,129 @@ async fn a_frame_coordinate_click_reaches_the_right_place_on_the_guest() {
         s.backing.to_framebuffer(1077, 757)
     );
 }
+
+/// A whole macOS lease: clone, boot, screenshot, click, stop.
+///
+/// This is the seam the node actually uses -- `MacSession` -- rather than the
+/// VNC helpers above, so it proves the lease path works and not merely that
+/// VNC does. Slow: it clones a 20GB VM and waits for macOS to boot.
+#[tokio::test]
+#[ignore = "needs lume, the base image, and several minutes"]
+async fn a_macos_lease_starts_screenshots_and_stops() {
+    if std::env::var("BERTH_MACOS_E2E").is_err() {
+        eprintln!("skipping: set BERTH_MACOS_E2E=1");
+        return;
+    }
+    use berthos_node::MacSession;
+    use berthos_protocol::{
+        Action, ActionBatch, ActionBatchKind, Button, Class, Density, Isolation, LeaseRequest,
+        License, Os, Resources, Term,
+    };
+
+    let req = LeaseRequest {
+        os: Os::Macos,
+        class: Class::Private,
+        license: License::ApplePrivate,
+        density: Density::Isolated,
+        pooled: false,
+        term: Term::OnDemand,
+        resources: Resources {
+            vcpu: 4,
+            mem_gib: 4,
+            disk_gib: 40,
+        },
+        workspace: None,
+        object: None,
+        cpu_overcommit: None,
+        min_seconds: 60,
+        max_seconds: 0,
+        exclusive_hardware: false,
+        capabilities: vec![],
+        image: None,
+        region: None,
+        isolation: Isolation::Vm,
+        network: None,
+        recording: None,
+        human_confirm: vec![],
+        preemptible: None,
+    };
+
+    let mut session = MacSession::start(&req).await.expect("start macOS lease");
+    let vm = session.vm_name().to_string();
+    eprintln!("lease up: vm={vm} viewer={:?}", session.viewer_port());
+
+    let out = session
+        .exec(ActionBatch {
+            kind: ActionBatchKind::Actions,
+            id: "a_mac".into(),
+            session_id: session.session_id().to_string(),
+            items: vec![
+                // A clone reaches its desktop resolution before it has drawn
+                // anything, and an idle guest blanks its display -- so nudge
+                // the pointer, then give it time to paint.
+                Action::Move { xy: [640, 400] },
+                Action::Wait { ms: 45000 },
+                Action::Screenshot {},
+                Action::Click {
+                    button: Button::Left,
+                    xy: [1077, 757],
+                    mods: vec![],
+                },
+                Action::Wait { ms: 8000 },
+                Action::Screenshot {},
+            ],
+        })
+        .await;
+
+    // Tear down before asserting. An assertion that fires first panics past
+    // stop(), and a leaked clone holds 20GB and one of the two macOS slots
+    // Apple allows -- which is how the previous run of this test left two
+    // guests running and blocked the next one.
+    let stopped = session.stop().await;
+
+    let listed = std::process::Command::new("lume")
+        .args(["ls", "--format", "json"])
+        .env("LUME_TELEMETRY_ENABLED", "false")
+        .output()
+        .expect("lume ls");
+    let still_there = String::from_utf8_lossy(&listed.stdout).contains(&vm);
+
+    let out = out.expect("exec batch");
+    assert!(out.ack.results.iter().all(|r| r.ok), "{:?}", out.ack);
+    assert_eq!(out.frames.len(), 2, "expected two frames");
+    for f in &out.frames {
+        assert_eq!(
+            (f.width, f.height),
+            (1280, 800),
+            "frame is not berth's size"
+        );
+        assert!(
+            f.data.starts_with(b"\x89PNG\r\n\x1a\n"),
+            "frame is not a PNG"
+        );
+        // A blank screen encodes to a few KB; a rendered desktop does not.
+        // Without this the test passes against a guest that drew nothing --
+        // which is exactly what the first run of it produced.
+        eprintln!("frame: {} bytes", f.data.len());
+        if let Ok(dir) = std::env::var("BERTH_VNC_DUMP") {
+            let _ = std::fs::write(format!("{dir}/lease-{}.png", f.data.len()), &f.data);
+        }
+        // Measured on this image: a blank screen is ~6.7KB, the Apple logo and
+        // a boot progress bar ~21KB, a desktop whose wallpaper has not rendered
+        // yet ~84KB, and a warm desktop ~2MB. Without a check like this the
+        // test passes against a guest that is still booting, which is what
+        // three earlier runs did.
+        //
+        // The bound sits below the wallpaper-less case on purpose: a freshly
+        // cloned guest legitimately compresses far smaller than a warm one, and
+        // a threshold set from a warm run alone would flake.
+        assert!(
+            f.data.len() > 40_000,
+            "frame is {} bytes -- the guest has not drawn a desktop yet",
+            f.data.len()
+        );
+    }
+
+    stopped.expect("stop");
+    assert!(!still_there, "the session VM {vm} outlived the lease");
+}

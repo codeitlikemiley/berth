@@ -1530,11 +1530,14 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
-        let json = body_json(res).await;
-        let macos_err = json["error"].as_str().unwrap();
-        assert!(macos_err.contains("macOS"), "{macos_err}");
-        assert!(macos_err.contains("v0.1"), "{macos_err}");
+        // macOS is no longer gated: a Mac node serves it with a lume VM driven
+        // over VNC. Whether *this* node can is a capacity question answered at
+        // lease time, not a protocol one -- so the gate must let it through.
+        assert_eq!(
+            res.status(),
+            StatusCode::CREATED,
+            "macOS should pass the MVP gate now"
+        );
 
         let mesh = serde_json::json!({
             "os": "linux",
