@@ -1,0 +1,132 @@
+name: two-machine
+
+# The headline claim, tested across real machines: an agent on one host drives
+# a guest on another, over the public internet.
+#
+# Everything berth ships is verified on one Mac, including the tunnel -- v0.1.0
+# says so in the README: "only the physical separation is untested". This job is
+# that separation. The runner is the agent's machine; the node and its Docker
+# guest are somewhere else entirely.
+#
+# Run it by hand: start a node with a tunnel on the other machine, put its URL
+# and pairing code in the repo secrets below, then dispatch this workflow.
+#
+#   berth node up --tunnel cloudflare
+#   gh secret set BERTH_NODE_URL      # https://<name>.trycloudflare.com
+#   gh secret set BERTH_PAIRING_CODE  # ABCD-EFGH
+#   gh workflow run two-machine.yml --ref <branch>
+#
+# Secrets rather than workflow inputs on purpose: this repository is public, and
+# a pairing code is a live credential for as long as the node is up. Inputs are
+# rendered in the run page; secrets are encrypted and masked in logs.
+
+on:
+  workflow_dispatch:
+
+jobs:
+  remote-agent:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build the CLI
+        run: cargo build -p berthos --bin berth
+
+      - name: The node is not on this machine
+        env:
+          URL: ${{ secrets.BERTH_NODE_URL }}
+        run: |
+          set -euo pipefail
+          test -n "$URL" || { echo "::error::set BERTH_NODE_URL"; exit 1; }
+          # Nothing berth-shaped is listening here. If the rest of this job
+          # succeeds, it did so by talking to another machine.
+          if curl -sf -m 5 http://127.0.0.1:7432/v1/node >/dev/null 2>&1; then
+            echo "::error::a node is running on the runner; this proves nothing"
+            exit 1
+          fi
+          echo "no local node, as expected"
+          echo "runner: $(uname -sm), public IP $(curl -s -m 10 https://api.ipify.org || echo unknown)"
+
+      - name: Pair with the remote node
+        env:
+          URL: ${{ secrets.BERTH_NODE_URL }}
+          CODE: ${{ secrets.BERTH_PAIRING_CODE }}
+        run: |
+          set -euo pipefail
+          ./target/debug/berth pair --url "$URL" --code "$CODE"
+          # The token must land locally, and the URL must be the remote one.
+          test -f ~/.berth/config.toml
+          grep -q "$URL" ~/.berth/config.toml
+
+      - name: Lease a Linux guest on the other machine
+        run: |
+          set -euo pipefail
+          ./target/debug/berth up --os linux
+          ./target/debug/berth status
+
+      - name: Drive it over MCP, the way an agent would
+        run: |
+          set -euo pipefail
+          # Not curl against the API: `berth mcp` is the path an agent actually
+          # takes, so this exercises what the product claims rather than a
+          # convenient approximation of it.
+          python3 - <<'PY'
+          import base64, json, subprocess, sys
+
+          proc = subprocess.Popen(
+              ["./target/debug/berth", "mcp"],
+              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+          )
+
+          def rpc(method, params=None, rid=[0]):
+              rid[0] += 1
+              req = {"jsonrpc": "2.0", "id": rid[0], "method": method}
+              if params is not None:
+                  req["params"] = params
+              proc.stdin.write(json.dumps(req) + "\n")
+              proc.stdin.flush()
+              line = proc.stdout.readline()
+              if not line:
+                  sys.exit("mcp server closed the connection")
+              return json.loads(line)
+
+          init = rpc("initialize", {
+              "protocolVersion": "2024-11-05",
+              "capabilities": {},
+              "clientInfo": {"name": "two-machine", "version": "0"},
+          })
+          print("server:", init.get("result", {}).get("serverInfo"))
+
+          shot = rpc("tools/call", {"name": "berth_screenshot", "arguments": {}})
+          if shot.get("result", {}).get("isError"):
+              sys.exit("screenshot failed: %s" % json.dumps(shot)[:400])
+
+          # Find the image the guest rendered.
+          data = None
+          for item in shot.get("result", {}).get("content", []):
+              if item.get("type") == "image" and item.get("data"):
+                  data = base64.b64decode(item["data"])
+                  break
+          if data is None:
+              sys.exit("no image in screenshot response: %s" % json.dumps(shot)[:400])
+
+          open("/tmp/remote.png", "wb").write(data)
+          print("frame: %d bytes" % len(data))
+          assert data[:8] == b"\x89PNG\r\n\x1a\n", "not a PNG"
+          # A blank screen or an error page would be tiny; a rendered desktop
+          # is not. These pixels were drawn by an Xvfb on another machine.
+          assert len(data) > 10000, "frame too small to be a rendered desktop"
+          PY
+
+      - name: Give the lease back
+        if: always()
+        run: ./target/debug/berth end || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: remote-frame
+          path: /tmp/remote.png
+          if-no-files-found: warn
