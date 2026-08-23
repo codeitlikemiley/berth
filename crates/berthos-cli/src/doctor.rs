@@ -6,6 +6,47 @@ use std::process::Command;
 use crate::config::Config;
 use crate::error::{Error, Result};
 
+/// Whether the operator is asking to participate as inventory.
+///
+/// Public intent is a *doctor* question. Listings and settlement live in
+/// berth-market; this repo never takes payment. Fail closed: if chassis,
+/// wired, or always-on cannot be proven, public is ineligible.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum Intent {
+    #[default]
+    Private,
+    Public,
+}
+
+/// Attested or observed chassis. Public intent refuses laptop and unknown.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Chassis {
+    Server,
+    VmHost,
+    Laptop,
+    Unknown,
+}
+
+impl Chassis {
+    fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "server" => Self::Server,
+            "vm-host" | "vm_host" | "vmhost" => Self::VmHost,
+            "laptop" | "notebook" | "portable" => Self::Laptop,
+            _ => Self::Unknown,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Server => "server",
+            Self::VmHost => "vm-host",
+            Self::Laptop => "laptop",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Status {
     Ok,
@@ -49,6 +90,9 @@ pub(crate) struct DoctorProbes {
     pub docker: fn() -> std::result::Result<String, String>,
     pub image: fn(&str) -> std::result::Result<String, String>,
     pub cloudflared: fn() -> Option<String>,
+    pub chassis: fn() -> Chassis,
+    pub wired: fn() -> bool,
+    pub always_on: fn() -> bool,
 }
 
 impl DoctorProbes {
@@ -57,13 +101,16 @@ impl DoctorProbes {
             docker: probe_docker,
             image: probe_image,
             cloudflared: probe_cloudflared,
+            chassis: probe_chassis,
+            wired: probe_wired,
+            always_on: probe_always_on,
         }
     }
 }
 
-pub(crate) fn run_doctor(home: &Path) -> Result<String> {
+pub(crate) fn run_doctor(home: &Path, intent: Intent) -> Result<String> {
     let image = berthos_node::image_from_env();
-    let report = doctor_report(home, &image, &DoctorProbes::live());
+    let report = doctor_report(home, &image, intent, &DoctorProbes::live());
     let out = report.render();
     if report.failed() {
         Err(Error::Doctor(out))
@@ -72,7 +119,12 @@ pub(crate) fn run_doctor(home: &Path) -> Result<String> {
     }
 }
 
-pub(crate) fn doctor_report(home: &Path, image: &str, probes: &DoctorProbes) -> DoctorReport {
+pub(crate) fn doctor_report(
+    home: &Path,
+    image: &str,
+    intent: Intent,
+    probes: &DoctorProbes,
+) -> DoctorReport {
     let mut lines = Vec::new();
 
     match (probes.docker)() {
@@ -128,7 +180,80 @@ pub(crate) fn doctor_report(home: &Path, image: &str, probes: &DoctorProbes) -> 
         detail: "host desktop is never driven".into(),
     });
 
+    let chassis = (probes.chassis)();
+    let wired = (probes.wired)();
+    let always_on = (probes.always_on)();
+    lines.extend(public_intent_lines(intent, chassis, wired, always_on));
+
     DoctorReport { lines }
+}
+
+/// Public participation is fail-closed. Missing attestation is a failure, not
+/// a skip. Private loopback on a laptop chassis that still leases an isolated
+/// guest remains allowed.
+fn public_intent_lines(
+    intent: Intent,
+    chassis: Chassis,
+    wired: bool,
+    always_on: bool,
+) -> Vec<Line> {
+    match intent {
+        Intent::Private => vec![
+            Line {
+                status: Status::Ok,
+                detail: match chassis {
+                    Chassis::Laptop => {
+                        "chassis laptop allowed only as a private loopback host; the leased thing is still an isolated guest".into()
+                    }
+                    Chassis::Unknown => {
+                        "chassis unattested; acceptable for private loopback only".into()
+                    }
+                    Chassis::Server | Chassis::VmHost => {
+                        format!("chassis {} (dedicated host, not a daily-driver)", chassis.as_str())
+                    }
+                },
+            },
+            Line {
+                status: Status::Ok,
+                detail: "private loopback does not require wired/always-on (still required to go public)".into(),
+            },
+        ],
+        Intent::Public => {
+            let mut lines = Vec::new();
+            lines.push(match chassis {
+                Chassis::Server | Chassis::VmHost => Line {
+                    status: Status::Ok,
+                    detail: format!(
+                        "chassis {} (dedicated host, not a daily-driver)",
+                        chassis.as_str()
+                    ),
+                },
+                Chassis::Laptop => Line {
+                    status: Status::Fail,
+                    detail: "never accept a personal laptop or daily-driver as a public node"
+                        .into(),
+                },
+                Chassis::Unknown => Line {
+                    status: Status::Fail,
+                    detail: "public participation requires an attested chassis (server or vm-host); unknown fails closed".into(),
+                },
+            });
+            if always_on && wired {
+                lines.push(Line {
+                    status: Status::Ok,
+                    detail: "advertised wired and always-on".into(),
+                });
+            } else {
+                lines.push(Line {
+                    status: Status::Fail,
+                    detail: format!(
+                        "public node must advertise wired+always-on (always_on={always_on}, wired={wired}); lid-close is not an SLA"
+                    ),
+                });
+            }
+            lines
+        }
+    }
 }
 
 fn probe_docker() -> std::result::Result<String, String> {
@@ -196,6 +321,43 @@ fn probe_cloudflared() -> Option<String> {
         return path.is_file().then(|| path.display().to_string());
     }
     find_on_path("cloudflared").map(|p| p.display().to_string())
+}
+
+/// Chassis is attested (`BERTH_CHASSIS`) or observed (DMI). Missing is
+/// `unknown`, which fails public intent rather than being skipped.
+fn probe_chassis() -> Chassis {
+    if let Ok(raw) = std::env::var("BERTH_CHASSIS") {
+        return Chassis::parse(&raw);
+    }
+    read_dmi_chassis().unwrap_or(Chassis::Unknown)
+}
+
+fn read_dmi_chassis() -> Option<Chassis> {
+    let raw = std::fs::read_to_string("/sys/class/dmi/id/chassis_type").ok()?;
+    // SMBIOS chassis types: 8/9/10/14 are portable; 17/23 are servers.
+    // Anything else stays unknown so public intent fails closed.
+    match raw.trim() {
+        "8" | "9" | "10" | "14" => Some(Chassis::Laptop),
+        "17" | "23" => Some(Chassis::Server),
+        _ => None,
+    }
+}
+
+fn probe_wired() -> bool {
+    env_flag("BERTH_WIRED").unwrap_or(false)
+}
+
+fn probe_always_on() -> bool {
+    env_flag("BERTH_ALWAYS_ON").unwrap_or(false)
+}
+
+fn env_flag(name: &str) -> Option<bool> {
+    let raw = std::env::var(name).ok()?;
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" => Some(true),
+        "0" | "false" | "no" => Some(false),
+        _ => None,
+    }
 }
 
 fn find_on_path(name: &str) -> Option<PathBuf> {
@@ -300,18 +462,59 @@ mod tests {
         Some("/usr/local/bin/cloudflared".into())
     }
 
+    fn chassis_vm_host() -> Chassis {
+        Chassis::VmHost
+    }
+    fn chassis_laptop() -> Chassis {
+        Chassis::Laptop
+    }
+    fn chassis_unknown() -> Chassis {
+        Chassis::Unknown
+    }
+    fn wired_yes() -> bool {
+        true
+    }
+    fn wired_no() -> bool {
+        false
+    }
+    fn always_on_yes() -> bool {
+        true
+    }
+    fn always_on_no() -> bool {
+        false
+    }
+
     fn ok_probes() -> DoctorProbes {
         DoctorProbes {
             docker: docker_ok,
             image: image_ok,
             cloudflared: no_cf,
+            chassis: chassis_vm_host,
+            wired: wired_yes,
+            always_on: always_on_yes,
+        }
+    }
+
+    fn laptop_private_probes() -> DoctorProbes {
+        DoctorProbes {
+            docker: docker_ok,
+            image: image_ok,
+            cloudflared: no_cf,
+            chassis: chassis_laptop,
+            wired: wired_no,
+            always_on: always_on_no,
         }
     }
 
     #[test]
     fn unpaired_is_warn_and_exit_ok() {
         let dir = tempfile::tempdir().unwrap();
-        let report = doctor_report(dir.path(), "berthos-linux-xfce:dev", &ok_probes());
+        let report = doctor_report(
+            dir.path(),
+            "berthos-linux-xfce:dev",
+            Intent::Private,
+            &ok_probes(),
+        );
         let out = report.render();
         assert!(!report.failed(), "{out}");
         assert!(out.contains("warn  no paired node"), "{out}");
@@ -337,8 +540,16 @@ mod tests {
             docker: docker_ok,
             image: image_ok,
             cloudflared: cf_ok,
+            chassis: chassis_vm_host,
+            wired: wired_yes,
+            always_on: always_on_yes,
         };
-        let report = doctor_report(dir.path(), "berthos-linux-xfce:dev", &probes);
+        let report = doctor_report(
+            dir.path(),
+            "berthos-linux-xfce:dev",
+            Intent::Private,
+            &probes,
+        );
         let out = report.render();
         assert!(!report.failed(), "{out}");
         assert!(out.contains("ok    paired node home-nuc"), "{out}");
@@ -361,7 +572,12 @@ mod tests {
             },
         );
         cfg.save(dir.path()).unwrap();
-        let report = doctor_report(dir.path(), "berthos-linux-xfce:dev", &ok_probes());
+        let report = doctor_report(
+            dir.path(),
+            "berthos-linux-xfce:dev",
+            Intent::Private,
+            &ok_probes(),
+        );
         assert!(report.failed());
         let out = report.render();
         assert!(out.contains("fail  node default has no token"), "{out}");
@@ -374,10 +590,14 @@ mod tests {
         let report = doctor_report(
             dir.path(),
             "berthos-linux-xfce:dev",
+            Intent::Private,
             &DoctorProbes {
                 docker: docker_fail,
                 image: image_ok,
                 cloudflared: no_cf,
+                chassis: chassis_vm_host,
+                wired: wired_yes,
+                always_on: always_on_yes,
             },
         );
         assert!(report.failed());
@@ -386,10 +606,14 @@ mod tests {
         let report = doctor_report(
             dir.path(),
             "missing:tag",
+            Intent::Private,
             &DoctorProbes {
                 docker: docker_ok,
                 image: image_fail,
                 cloudflared: no_cf,
+                chassis: chassis_vm_host,
+                wired: wired_yes,
+                always_on: always_on_yes,
             },
         );
         assert!(report.failed());
@@ -411,7 +635,12 @@ mod tests {
         perms.set_mode(0o500);
         fs::set_permissions(&parent, perms).unwrap();
         let home = parent.join("berth");
-        let report = doctor_report(&home, "berthos-linux-xfce:dev", &ok_probes());
+        let report = doctor_report(
+            &home,
+            "berthos-linux-xfce:dev",
+            Intent::Private,
+            &ok_probes(),
+        );
         let mut perms = fs::metadata(&parent).unwrap().permissions();
         perms.set_mode(0o700);
         fs::set_permissions(&parent, perms).unwrap();
@@ -421,5 +650,116 @@ mod tests {
             "{}",
             report.render()
         );
+    }
+
+    /// Negative control: the same laptop chassis that is allowed for a
+    /// private loopback guest must fail closed when the operator asks for
+    /// public participation.
+    #[test]
+    fn public_laptop_chassis_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let private = doctor_report(
+            dir.path(),
+            "berthos-linux-xfce:dev",
+            Intent::Private,
+            &laptop_private_probes(),
+        );
+        assert!(!private.failed(), "{}", private.render());
+        assert!(
+            private
+                .render()
+                .contains("chassis laptop allowed only as a private loopback host"),
+            "{}",
+            private.render()
+        );
+
+        let public = doctor_report(
+            dir.path(),
+            "berthos-linux-xfce:dev",
+            Intent::Public,
+            &laptop_private_probes(),
+        );
+        assert!(public.failed(), "{}", public.render());
+        assert!(
+            public
+                .render()
+                .contains("never accept a personal laptop or daily-driver as a public node"),
+            "{}",
+            public.render()
+        );
+    }
+
+    #[test]
+    fn public_unknown_chassis_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let probes = DoctorProbes {
+            docker: docker_ok,
+            image: image_ok,
+            cloudflared: no_cf,
+            chassis: chassis_unknown,
+            wired: wired_yes,
+            always_on: always_on_yes,
+        };
+        let report = doctor_report(
+            dir.path(),
+            "berthos-linux-xfce:dev",
+            Intent::Public,
+            &probes,
+        );
+        assert!(report.failed(), "{}", report.render());
+        assert!(
+            report.render().contains("unknown fails closed"),
+            "{}",
+            report.render()
+        );
+    }
+
+    #[test]
+    fn public_requires_wired_always_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let probes = DoctorProbes {
+            docker: docker_ok,
+            image: image_ok,
+            cloudflared: no_cf,
+            chassis: chassis_vm_host,
+            wired: wired_no,
+            always_on: always_on_no,
+        };
+        let report = doctor_report(
+            dir.path(),
+            "berthos-linux-xfce:dev",
+            Intent::Public,
+            &probes,
+        );
+        assert!(report.failed(), "{}", report.render());
+        assert!(
+            report.render().contains("wired+always-on"),
+            "{}",
+            report.render()
+        );
+    }
+
+    #[test]
+    fn public_dedicated_host_passes_when_attested() {
+        let dir = tempfile::tempdir().unwrap();
+        let report = doctor_report(
+            dir.path(),
+            "berthos-linux-xfce:dev",
+            Intent::Public,
+            &ok_probes(),
+        );
+        let out = report.render();
+        assert!(!report.failed(), "{out}");
+        assert!(out.contains("advertised wired and always-on"), "{out}");
+        assert!(out.contains("chassis vm-host"), "{out}");
+    }
+
+    #[test]
+    fn chassis_parse_is_fail_closed() {
+        assert_eq!(Chassis::parse("laptop"), Chassis::Laptop);
+        assert_eq!(Chassis::parse("vm-host"), Chassis::VmHost);
+        assert_eq!(Chassis::parse("server"), Chassis::Server);
+        assert_eq!(Chassis::parse(""), Chassis::Unknown);
+        assert_eq!(Chassis::parse("desktop"), Chassis::Unknown);
     }
 }

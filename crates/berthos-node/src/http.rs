@@ -1566,6 +1566,66 @@ mod tests {
         assert!(mesh_err.contains("class=mesh"), "{mesh_err}");
         assert!(mesh_err.contains("not implemented"), "{mesh_err}");
 
+        // Negative control: a private Linux isolated request is accepted
+        // elsewhere in this file; flipping only class or isolation must
+        // fail closed before a guest starts.
+        let laptop = serde_json::json!({
+            "os": "linux",
+            "class": "laptop",
+            "license": "linux",
+            "density": "isolated",
+            "term": "on_demand",
+            "resources": { "vcpu": 2, "mem_gib": 4, "disk_gib": 40 }
+        });
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/leases")
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(laptop.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        let json = body_json(res).await;
+        let laptop_err = json["error"].as_str().unwrap();
+        assert!(laptop_err.contains("class=laptop"), "{laptop_err}");
+        assert!(
+            laptop_err.contains("never the host desktop"),
+            "{laptop_err}"
+        );
+
+        let host_desktop = serde_json::json!({
+            "os": "linux",
+            "class": "private",
+            "license": "linux",
+            "density": "isolated",
+            "term": "on_demand",
+            "isolation": "host-desktop",
+            "resources": { "vcpu": 2, "mem_gib": 4, "disk_gib": 40 }
+        });
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/leases")
+                    .header("authorization", format!("Bearer {token}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(host_desktop.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        let json = body_json(res).await;
+        let host_err = json["error"].as_str().unwrap();
+        assert!(host_err.contains("host desktop"), "{host_err}");
+
         let zero = serde_json::json!({
             "os": "linux",
             "class": "private",

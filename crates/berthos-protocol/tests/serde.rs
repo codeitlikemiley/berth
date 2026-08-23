@@ -262,6 +262,16 @@ fn validate_mvp_table() {
             err: None,
         },
         Case {
+            patch: json!({"isolation": "hypervisor"}),
+            os: Os::Linux,
+            class: Class::Private,
+            density: Density::Isolated,
+            term: Term::OnDemand,
+            ok: true,
+            snippet: None,
+            err: None,
+        },
+        Case {
             patch: json!({"class": "licensed-cloud"}),
             os: Os::Linux,
             class: Class::LicensedCloud,
@@ -280,6 +290,39 @@ fn validate_mvp_table() {
             ok: false,
             snippet: Some("class=mesh"),
             err: Some(MvpError::UnsupportedClass(Class::Mesh)),
+        },
+        // class=laptop is always a lease of the chassis, not a guest.
+        // Negative control: a private Linux isolated request is ok above;
+        // flipping only class to laptop must fail closed.
+        Case {
+            patch: json!({"class": "laptop"}),
+            os: Os::Linux,
+            class: Class::Laptop,
+            density: Density::Isolated,
+            term: Term::OnDemand,
+            ok: false,
+            snippet: Some("class=laptop"),
+            err: Some(MvpError::UnsupportedClass(Class::Laptop)),
+        },
+        Case {
+            patch: json!({"isolation": "none"}),
+            os: Os::Linux,
+            class: Class::Private,
+            density: Density::Isolated,
+            term: Term::OnDemand,
+            ok: false,
+            snippet: Some("host desktop"),
+            err: Some(MvpError::HostDesktop),
+        },
+        Case {
+            patch: json!({"isolation": "host-desktop"}),
+            os: Os::Linux,
+            class: Class::Private,
+            density: Density::Isolated,
+            term: Term::OnDemand,
+            ok: false,
+            snippet: Some("host desktop"),
+            err: Some(MvpError::HostDesktop),
         },
         Case {
             patch: json!({"os": "windows"}),

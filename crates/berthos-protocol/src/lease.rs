@@ -28,6 +28,11 @@ pub enum Class {
     LicensedCloud,
     #[serde(rename = "mesh")]
     Mesh,
+    /// A personal laptop / daily-driver offered as the berth. Always rejected.
+    /// A laptop *chassis* may still host a private isolated guest; that is not
+    /// this class. See `docs/ECOSYSTEM.md`.
+    #[serde(rename = "laptop")]
+    Laptop,
 }
 
 impl Class {
@@ -36,6 +41,7 @@ impl Class {
             Self::Private => "private",
             Self::LicensedCloud => "licensed-cloud",
             Self::Mesh => "mesh",
+            Self::Laptop => "laptop",
         }
     }
 }
@@ -102,6 +108,22 @@ pub enum Isolation {
     #[default]
     Vm,
     Hypervisor,
+    /// Host desktop / no guest. Never a valid lease target.
+    None,
+    /// Same refusal as `none`, spelled the way listings say it.
+    #[serde(rename = "host-desktop", alias = "host_desktop")]
+    HostDesktop,
+}
+
+impl Isolation {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Vm => "vm",
+            Self::Hypervisor => "hypervisor",
+            Self::None => "none",
+            Self::HostDesktop => "host-desktop",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -318,6 +340,12 @@ pub fn default_min_seconds(os: Os, density: Density) -> u64 {
 }
 
 /// MVP control-plane gate: private Linux, isolated|shared, on_demand.
+///
+/// Isolation is the product. `class=laptop` and `isolation=none` /
+/// `host-desktop` are refused in every intent — only a VM or dedicated-server
+/// guest is leased. A laptop chassis may still run a *private* loopback node
+/// that leases an isolated guest; that is a doctor/chassis question, not a
+/// lease class.
 pub fn validate_mvp(req: &LeaseRequest) -> Result<(), MvpError> {
     if let Some(object) = &req.object {
         object.validate()?;
@@ -332,8 +360,14 @@ pub fn validate_mvp(req: &LeaseRequest) -> Result<(), MvpError> {
     }
     match req.class {
         Class::Private => {}
-        Class::Mesh | Class::LicensedCloud => {
+        Class::Laptop | Class::Mesh | Class::LicensedCloud => {
             return Err(MvpError::UnsupportedClass(req.class));
+        }
+    }
+    match req.isolation {
+        Isolation::Vm | Isolation::Hypervisor => {}
+        Isolation::None | Isolation::HostDesktop => {
+            return Err(MvpError::HostDesktop);
         }
     }
     match req.density {
@@ -356,6 +390,7 @@ pub enum MvpError {
     UnsupportedClass(Class),
     UnsupportedDensity(Density),
     UnsupportedTerm(Term),
+    HostDesktop,
     InvalidResources,
     InvalidObject(String),
 }
@@ -377,10 +412,18 @@ impl std::fmt::Display for MvpError {
                 f,
                 "class=mesh is not supported in v0.1; only class=private is available (mesh is not implemented)"
             ),
+            Self::UnsupportedClass(Class::Laptop) => write!(
+                f,
+                "class=laptop is rejected; only a VM guest or a dedicated-server guest may be leased (never the host desktop)"
+            ),
             Self::UnsupportedClass(class) => write!(
                 f,
                 "class={} is not supported in v0.1; only class=private is available",
                 class.as_str()
+            ),
+            Self::HostDesktop => write!(
+                f,
+                "isolation=none (host desktop) is rejected; only a VM or dedicated-server guest may be leased"
             ),
             Self::UnsupportedDensity(density) => write!(
                 f,

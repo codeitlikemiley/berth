@@ -74,7 +74,14 @@ enum Command {
     /// Show session status
     Status,
     /// Diagnose local setup
-    Doctor,
+    Doctor {
+        /// Judge private loopback (default) or public participation.
+        ///
+        /// Public requires an attested wired, always-on, non-laptop chassis.
+        /// Listings themselves live in berth-market, not this repo.
+        #[arg(long, value_enum, default_value_t = DoctorIntent::Private)]
+        intent: DoctorIntent,
+    },
     /// Inspect and reclaim workspace disks
     #[command(subcommand)]
     Workspace(WorkspaceCmd),
@@ -111,6 +118,22 @@ enum NodeCmd {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, clap::ValueEnum)]
 enum TunnelArg {
     Cloudflare,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, clap::ValueEnum)]
+enum DoctorIntent {
+    #[default]
+    Private,
+    Public,
+}
+
+impl From<DoctorIntent> for crate::doctor::Intent {
+    fn from(value: DoctorIntent) -> Self {
+        match value {
+            DoctorIntent::Private => crate::doctor::Intent::Private,
+            DoctorIntent::Public => crate::doctor::Intent::Public,
+        }
+    }
 }
 
 pub fn exit(cli: Cli) -> ExitCode {
@@ -169,7 +192,7 @@ pub fn execute(cli: Cli, home: &Path) -> Result<String> {
             berthos_mcp::serve_blocking(home)?;
             Ok(String::new())
         }
-        Command::Doctor => crate::doctor::run_doctor(home),
+        Command::Doctor { intent } => crate::doctor::run_doctor(home, intent.into()),
     }
 }
 
@@ -699,7 +722,19 @@ mod tests {
     #[test]
     fn parse_doctor() {
         let cli = Cli::try_parse_from(["berth", "doctor"]).unwrap();
-        assert!(matches!(cli.command, Command::Doctor));
+        assert!(matches!(
+            cli.command,
+            Command::Doctor {
+                intent: DoctorIntent::Private
+            }
+        ));
+        let public = Cli::try_parse_from(["berth", "doctor", "--intent", "public"]).unwrap();
+        assert!(matches!(
+            public.command,
+            Command::Doctor {
+                intent: DoctorIntent::Public
+            }
+        ));
     }
 
     #[test]
