@@ -360,7 +360,7 @@ Two engineers: split PR2 (image) // PR1+3 (protocol+executor), then join at PR4.
 
 - [ ] `berth doctor` green on macOS + Docker Desktop (and Linux+Docker if present)
 - [ ] `berth node up` + `berth up --os linux` on one machine
-- [ ] Same path across two machines via tunnel
+- [x] Same path across two machines via tunnel (a GitHub runner drove a guest on a Mac; `.github/workflows/two-machine.yml`)
 - [ ] Claude Code screenshot + click (e2e screenshot)
 - [ ] `/workspace` persists
 - [ ] Host X session / cursor untouched
