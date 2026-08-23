@@ -7,13 +7,19 @@ belongs to; this file points rather than repeats.
 Last updated 2026-08-23.
 
 This repo is the **full private outpost** (CLI, MCP, adapters, Linux + macOS
-guests, two-machine tunnel). It does not absorb the market. Sibling repos stay
+guests, two-machine tunnel, node-local console). Host console + `berth view`
+(noVNC of the isolated guest, not Finder) and `berth mcp` already live here.
+It does not absorb the market. **Two roles, two places:** an operator parks
+a node here or on berthos; a buyer pays on berth-market. Sibling repos stay
 separate — see [ECOSYSTEM.md](ECOSYSTEM.md):
 
 - [hexuria/berthos](https://github.com/hexuria/berthos) — slim v1 node
-  (eligibility doctor, loopback, Linux guest only). Market does not live there.
+  (eligibility doctor, loopback, Docker Linux leases). Guest view / MCP
+  is being added there for market renters. Market does not live there.
 - [hexuria/berth-market](https://github.com/hexuria/berth-market) — spend/earn,
-  x402, USDC listings. Isolation does not live there.
+  x402, USDC listings, Sepolia staging. Start at
+  [docs/DEMO.md](https://github.com/hexuria/berth-market/blob/main/docs/DEMO.md).
+  Isolation does not live there.
 
 **Only a VM or dedicated-server guest is leased.** Never the host desktop.
 Never a personal laptop as a public node. A laptop chassis may still run a
