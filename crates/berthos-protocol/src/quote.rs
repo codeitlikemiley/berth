@@ -60,9 +60,10 @@ impl Quote {
     /// Wall-clock on-demand quote from MATH.md seed prices. No protocol cut
     /// (that is a mesh settlement concern; MVP only prints the meter).
     ///
-    /// Refuses anything `validate_mvp` rejects so licensed-cloud / mesh / non-Linux
-    /// requests cannot pick up the private Linux seed formula (and so `os_mult` is
-    /// never applied on a licensed-cloud quote).
+    /// Refuses anything `validate_mvp` rejects so licensed-cloud / mesh /
+    /// laptop / host-desktop / non-Linux requests cannot pick up the private
+    /// Linux seed formula (and so `os_mult` is never applied on a licensed-cloud
+    /// quote).
     pub fn from_request(req: &LeaseRequest) -> Result<Self, MvpError> {
         validate_mvp(req)?;
         let os_mult = os_mult(req.os);

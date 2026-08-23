@@ -35,7 +35,7 @@ Open computer-session layer: protocol + private node + later mesh. Not another a
 | See sessions | `berth status` → `GET /v1/leases/{id}` for the **one** id in `session.toml`. No list. |
 | See cost | `print_quote` / CLI `format_quote`: `$X USD for Ns min (not charged)` on stderr/stdout. sqlite stores `quote_json`, `billable_seconds`, `elapsed_seconds`. Nothing is charged. |
 | Watch the guest | `berth view` prints `http://127.0.0.1:{mapped}/vnc.html`. Tunnel does **not** publish noVNC (`README.md`). |
-| Health | `berth doctor` in `crates/berthos-cli/src/doctor.rs`: docker, image, `BERTH_HOME`, paired **CLI** nodes, cloudflared, “host desktop is never driven”. Text, not JSON. |
+| Health | `berth doctor` in `crates/berthos-cli/src/doctor.rs`: docker, image, `BERTH_HOME`, paired **CLI** nodes, cloudflared, “host desktop is never driven”. `--intent public` adds fail-closed chassis / wired / always-on. Text, not JSON. |
 | End / create | `berth end` / `berth up` / MCP `berth_lease` / `berth_end`. |
 
 ### HTTP surface before Slice A

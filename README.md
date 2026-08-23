@@ -2,12 +2,23 @@
 
 **A berth is a parked computer an agent can lease.**
 
-v0.1 is a **private Linux outpost**: Claude Code (or Codex / Grok Build) on a
-laptop drives an isolated Linux desktop in Docker on a machine you own. The
-guest is Linux (linux/arm64 on Apple Silicon). **The host desktop is never
-driven.**
+This repository is the **full private outpost**: Claude Code (or Codex / Grok
+Build) on a laptop drives an isolated Linux or macOS **guest** on a machine you
+own, through one CLI + MCP, Anthropic/OpenAI adapters, and an optional
+two-machine tunnel. **Only a VM or dedicated-server guest is leased. Never the
+host desktop. Never a personal laptop as a public node.**
 
-Windows, macOS guests, and `class=mesh` are not in v0.1.
+The product is split across three repos that stay separate. Mesh, credits, and
+spend/earn live in **[berth-market](https://github.com/hexuria/berth-market)**.
+A slim portable Linux node (eligibility doctor, loopback, no market) lives in
+**[berthos](https://github.com/hexuria/berthos)**. This tree does not grow a
+wallet, an x402 path, a token, or a listing catalog. See
+[docs/ECOSYSTEM.md](docs/ECOSYSTEM.md).
+
+Windows and `class=mesh` are not implemented here. `os=macos` is served on
+Apple Silicon via Lume. `class=laptop` and `isolation=none` / `host-desktop`
+are rejected. A laptop chassis may still host a **private** loopback node that
+leases an isolated guest.
 
 **Humans use the node console. Agents stay on CLI/MCP.** Occupancy USD is
 quoted, not billed. Force disconnect forfeits host credit (`forfeited`); it is
@@ -42,6 +53,10 @@ Note that an unrelated crate already holds the name `berth` on crates.io, so
 `berth doctor` must be green (Docker daemon, guest image, `~/.berth` writable).
 It does **not** probe the embedded SPA. cloudflared is a warning unless you
 want `--tunnel cloudflare`. Unpaired is a warning until `berth pair`.
+`berth doctor --intent public` adds fail-closed chassis / wired / always-on
+checks. A laptop or unknown chassis, or a box that is not attested wired and
+always-on, is ineligible for public participation. Listings themselves are
+berth-market's job, not this process.
 
 The guest image check is not "does this image exist" — an image built before
 the egress filter existed inspects fine and filters nothing. berth requires the
@@ -234,8 +249,9 @@ Install `cloudflared` first (`brew install cloudflared` on macOS; on Linux,
 
 ## Security
 
-- **Host desktop is never driven.** Isolation is the product. No
-  `--network=host`, no `/tmp/.X11-unix`, no host `DISPLAY`.
+- **Host desktop is never driven.** Isolation is the product. Only a VM or
+  dedicated-server guest is leased. No `--network=host`, no `/tmp/.X11-unix`,
+  no host `DISPLAY`. A personal laptop is never a public node.
 - Node HTTP binds **127.0.0.1**. Remote access is Cloudflare Tunnel + pairing
   token, not a bind-all listener.
 - Pairing code on `GET /v1/pairing` is loopback-operator only. Ignore
@@ -261,6 +277,8 @@ Install `cloudflared` first (`brew install cloudflared` on macOS; on Linux,
   the node's `capacity`; the wizard shows it under the resource fields.
 
 `os=windows` and `class=mesh` return a clear error. They are not implemented.
+`class=laptop` and `isolation=none` / `host-desktop` are rejected: the host
+desktop is not a berth.
 
 ### macOS guests
 
@@ -293,14 +311,15 @@ Devin has Linux plus Windows, and macOS only if you bring a machine. Claude's
 computer-use API is generally available — and still expects *you* to provide
 the computer. That gap is the product.
 
-berth is an open **computer-session layer**: a protocol, a node you run on
-hardware you own, and later a mesh that matches an agent to a berth. It is
-not another agent. It is not another sandbox SDK. It is the place an agent
-sits down.
+berth is an open **computer-session layer**: a protocol and a node you run on
+hardware you own. A later mesh that matches an agent to a berth is
+**berth-market**, not this repo. It is not another agent. It is not another
+sandbox SDK. It is the place an agent sits down.
 
 Read the argument: [docs/THESIS.md](docs/THESIS.md).
+Read the three-repo map: [docs/ECOSYSTEM.md](docs/ECOSYSTEM.md).
 Read the human console: [docs/CONSOLE.md](docs/CONSOLE.md).
-Read the market: [research/LANDSCAPE.md](research/LANDSCAPE.md).
+Read the market (research, not this tree): [research/LANDSCAPE.md](research/LANDSCAPE.md).
 Read the legal constraints: [docs/LEGAL.md](docs/LEGAL.md).
 Read the meter: [docs/ECONOMICS.md](docs/ECONOMICS.md).
 Read the numbers: [docs/MATH.md](docs/MATH.md).
@@ -312,10 +331,11 @@ Read the MVP plan: [docs/MVP.md](docs/MVP.md).
 
 ## What we will not build (yet)
 
-- Windows or macOS guests, W365, public Mac, Cua Driver
-- `class=mesh`, earning, cash-out, wallets
+- W365 (needs an Agent 365 tenant), public Mac, Cua Driver
+- `class=mesh`, earning, cash-out, wallets, x402, tokens, a listing catalog
+  (those live in [berth-market](https://github.com/hexuria/berth-market))
 - Host-desktop sharing (an untrusted agent on your logged-in session is RCE
-  with a screenshot loop)
+  with a screenshot loop). `class=laptop` is rejected.
 - Five-minute P2P macOS rentals (Apple's SLA forbids time-sharing)
 - A speculative ticker before a second of gas settles
 
@@ -349,7 +369,8 @@ and reads the node URL and pairing code from repository secrets.
 - [x] `/workspace` persists across `berth end` + a second `berth up`
 - [x] Host desktop / cursor untouched
 - [x] Quote printed (USD), not collected
-- [x] `os=windows|macos` and `class=mesh` return a clear error
+- [x] `os=windows` and `class=mesh` return a clear error (`os=macos` is served)
+- [x] `class=laptop` and `isolation=none` / `host-desktop` return a clear error
 - [x] Empty egress allowlist denies outbound
 - [x] README can be followed without reading MATH.md
 

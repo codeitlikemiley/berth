@@ -6,6 +6,22 @@ belongs to; this file points rather than repeats.
 
 Last updated 2026-08-23.
 
+This repo is the **full private outpost** (CLI, MCP, adapters, Linux + macOS
+guests, two-machine tunnel). It does not absorb the market. Sibling repos stay
+separate — see [ECOSYSTEM.md](ECOSYSTEM.md):
+
+- [hexuria/berthos](https://github.com/hexuria/berthos) — slim v1 node
+  (eligibility doctor, loopback, Linux guest only). Market does not live there.
+- [hexuria/berth-market](https://github.com/hexuria/berth-market) — spend/earn,
+  x402, USDC listings. Isolation does not live there.
+
+**Only a VM or dedicated-server guest is leased.** Never the host desktop.
+Never a personal laptop as a public node. A laptop chassis may still run a
+private loopback node that leases an isolated guest. `class=laptop` and
+`isolation=none` / `host-desktop` fail closed. `berth doctor --intent public`
+fails closed unless chassis + wired + always-on are attested. Mesh, credits,
+and spend/earn are berth-market's job, not a feature to add here.
+
 ## Shipped
 
 `v0.1.0` is tagged and `main` is green. Post-MVP items 1-4 in

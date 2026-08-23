@@ -10,6 +10,10 @@ project time. Read it before picking up work or proposing a next step.
 
 - [MVP.md](docs/MVP.md) — scope, the post-MVP order, and the decisions that fix
   it. The roadmap and its gates.
+- [ECOSYSTEM.md](docs/ECOSYSTEM.md) — the three-repo map. This repo is the full
+  private outpost. Mesh/credits/spend-earn live in hexuria/berth-market. The
+  slim portable node is hexuria/berthos. Only a VM or dedicated-server guest
+  is leased; never the host desktop; never a personal laptop as a public node.
 - [MACOS.md](docs/MACOS.md) — macOS guests: why input goes over VNC rather than
   inside the guest, Apple's two-guest ceiling, and lume's silent failure modes.
 - [IMAGE.md](docs/IMAGE.md) — the guest image, its mounts, and the egress model.
