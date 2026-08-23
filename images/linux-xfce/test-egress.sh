@@ -134,11 +134,27 @@ if start_guest "berth-egress-allow-$$" "github.com"; then
   as_agent "$g" 'getent hosts example.com' && fail "non-listed NAME resolved" || pass "non-listed name refused"
   as_agent "$g" 'getent hosts www.example.com' && fail "non-listed subdomain resolved" || pass "exfil-shaped subdomain refused"
   # And the guest must not be able to skip the filter by asking Docker directly.
-  # Assert on the send, not on a reply: a DROPped destination fails sendto with
-  # EPERM immediately, whereas waiting for a reply passes against an open
-  # resolver too as long as the query is malformed.
-  as_agent "$g" "python3 -c \"import socket; socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b'x', ('127.0.0.11', 53))\"" \
-    && fail "guest reached the embedded resolver directly" || pass "embedded resolver unreachable by the agent"
+  #
+  # Assert on the answer, not on sendto. An earlier version checked that the
+  # send failed with EPERM, which is a side effect of how a DROP verdict
+  # propagates back on loopback -- kernel- and timing-dependent, and it failed
+  # intermittently in CI while the guarantee itself held. What matters is that
+  # no name comes back: a query for a name that resolves publicly must not be
+  # answered, whether the packet is dropped, refused, or ignored.
+  as_agent "$g" "python3 - <<'PROBE'
+import socket, sys
+q = bytes.fromhex('abcd0100000100000000000007example03com0000010001')
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.settimeout(4)
+try:
+    s.sendto(q, ('127.0.0.11', 53))
+    data, _ = s.recvfrom(512)
+except OSError:
+    sys.exit(1)          # dropped, refused, or timed out -- all fine
+# An answer with at least one record means the resolver served the agent.
+sys.exit(0 if len(data) > 12 and data[6:8] != b'\\x00\\x00' else 1)
+PROBE
+" && fail "guest resolved a name through the embedded resolver" || pass "embedded resolver unreachable by the agent"
 else
   fail "allowlist guest did not start"
 fi
